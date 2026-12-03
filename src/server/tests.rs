@@ -452,8 +452,11 @@ async fn a_hostless_address_listens_on_every_interface() {
     TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("an IPv4 connection");
-    if let Ok(stream) = TcpStream::connect(("::1", port)).await {
-        drop(stream);
+    // Where the runner has an IPv6 loopback, the listener must take its clients too.
+    if std::net::TcpListener::bind(("::1", 0)).is_ok() {
+        TcpStream::connect(("::1", port))
+            .await
+            .expect("an IPv6 connection");
     }
     accepting.abort();
 }

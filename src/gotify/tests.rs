@@ -108,6 +108,31 @@ fn a_form_refuses_a_negative_priority() {
     }
 }
 
+/// JSON and a form share one range, 0 to `i64::MAX`: what one refuses, the other does too.
+#[test]
+fn json_and_a_form_share_the_priority_range() {
+    let largest = i64::MAX.to_string();
+    let json = parse(
+        JSON,
+        format!(r#"{{"message":"x","priority":{largest}}}"#).as_bytes(),
+    );
+    let form = parse(FORM, format!("message=x&priority={largest}").as_bytes());
+    assert_eq!(json.expect("valid JSON").priority, i64::MAX.unsigned_abs());
+    assert_eq!(
+        form.expect("a valid form").priority,
+        i64::MAX.unsigned_abs()
+    );
+
+    let beyond = (i64::MAX.unsigned_abs() + 1).to_string();
+    let json = parse(
+        JSON,
+        format!(r#"{{"message":"x","priority":{beyond}}}"#).as_bytes(),
+    );
+    assert!(matches!(json, Err(ParseError::Json(_))), "{json:?}");
+    let form = parse(FORM, format!("message=x&priority={beyond}").as_bytes());
+    assert!(matches!(form, Err(ParseError::InvalidPriority)), "{form:?}");
+}
+
 #[test]
 fn a_body_without_content_type_is_a_form() {
     let message = parse(None, b"message=+hi+&priority=+2").expect("valid");

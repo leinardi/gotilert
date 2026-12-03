@@ -146,13 +146,15 @@ pub fn parse(content_type: Option<&str>, body: &[u8]) -> Result<Message, ParseEr
     }
 }
 
-/// A form priority: decimal digits with an optional `+`, from 0.
+/// A form priority: decimal digits with an optional `+`, from 0 to `i64::MAX`, the range a JSON
+/// priority decodes in (as 1.x's `int` in both).
 fn parse_priority(text: &str) -> Result<u64, ParseError> {
     let digits = text.strip_prefix('+').unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(ParseError::InvalidPriority);
     }
-    digits.parse().map_err(|_| ParseError::InvalidPriority)
+    let priority: i64 = digits.parse().map_err(|_| ParseError::InvalidPriority)?;
+    u64::try_from(priority).map_err(|_| ParseError::InvalidPriority)
 }
 
 fn message(

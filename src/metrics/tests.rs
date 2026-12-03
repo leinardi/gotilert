@@ -40,15 +40,20 @@ const BUILD: BuildInfo = BuildInfo {
 /// The families gotilert exports: each `# HELP` and `# TYPE` line, and each sample's name with
 /// its label names, values dropped.
 fn inventory(exposition: &str) -> String {
+    inventory_of(exposition, "gotilert_")
+}
+
+/// [`inventory`] of the families whose names start with `prefix`.
+fn inventory_of(exposition: &str, prefix: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in exposition.lines() {
         let entry = if let Some(comment) = line.strip_prefix("# ") {
             let family = comment.split(' ').nth(1).unwrap_or_default();
-            if !family.starts_with("gotilert_") {
+            if !family.starts_with(prefix) {
                 continue;
             }
             line.to_owned()
-        } else if line.starts_with("gotilert_") {
+        } else if line.starts_with(prefix) {
             sample_shape(line)
         } else {
             continue;
@@ -136,13 +141,17 @@ fn build_info_carries_the_stamps() {
     );
 }
 
+/// The `process_*` families (Linux only: the collector reads `/proc`), pinned as the
+/// `gotilert_*` ones are: names, types and label names, values dropped.
 #[cfg(target_os = "linux")]
 #[test]
-fn the_process_families_are_exported() {
-    let exposition = Metrics::new(BUILD).render();
-    assert!(
-        exposition.contains("# TYPE process_cpu_seconds counter"),
-        "{exposition}"
+fn the_process_inventory_matches_the_golden() {
+    let actual = inventory_of(&Metrics::new(BUILD).render(), "process_");
+    let golden = include_str!("../../tests/testdata/metrics/process-inventory.txt");
+    assert_eq!(
+        actual, golden,
+        "the process metric inventory changed; if on purpose, update \
+         tests/testdata/metrics/process-inventory.txt:\n{actual}"
     );
 }
 

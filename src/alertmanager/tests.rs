@@ -202,16 +202,18 @@ async fn a_dropped_forward_sends_nothing_more() {
 }
 
 /// Go: `TestShouldRetryContextDeadlineExceededFalse`. The end of the budget is final, and comes
-/// at `timeout`, not later. The paused clock is safe here: the fake never answers, so every wait
-/// is a timer the clock may jump to.
-#[tokio::test(start_paused = true)]
+/// at `timeout`, not later. On the real clock, as the timed-out-attempt test: a paused clock
+/// jumps to the next timer while the fake's socket I/O is still pending. With 200ms attempts and
+/// a 1.1s budget, the third attempt starts at 1s and the budget, not the attempt, ends it.
+#[tokio::test]
 async fn an_upstream_that_always_hangs_fails_at_the_timeout() {
     let fake = FakeAlertmanager::start(Vec::new(), Reply::Hang).await;
-    let client = client(&settings(&fake.url(), SECONDS_5, SECONDS_2));
+    let budget = Duration::from_millis(1100);
+    let client = client(&settings(&fake.url(), budget, Duration::from_millis(200)));
     let start = Instant::now();
     let error = client.post_alerts(&alerts()).await.expect_err("a failure");
     let elapsed = start.elapsed();
-    assert!(!ForwardError::Timeout(SECONDS_5).is_retryable());
+    assert!(!ForwardError::Timeout(budget).is_retryable());
     assert!(
         matches!(
             error,
@@ -219,8 +221,10 @@ async fn an_upstream_that_always_hangs_fails_at_the_timeout() {
         ),
         "{error:?}"
     );
-    assert_eq!(elapsed, SECONDS_5);
-    assert_eq!(fake.requests().len(), 3);
+    assert!(elapsed >= budget, "{elapsed:?}");
+    assert!(elapsed < budget + Duration::from_millis(500), "{elapsed:?}");
+    let requests = fake.requests().len();
+    assert!((1..=3).contains(&requests), "{requests}");
 }
 
 /// Go: `TestShouldRetryTimeoutTrue`
@@ -388,6 +392,15 @@ fn a_ca_file_without_certificates_is_refused() {
     );
     settings.tls.ca_file = Some(dir.path().join("missing.pem"));
     assert!(Client::new(&settings).is_err());
+    // Not verifying the chain does not make a broken ca_file acceptable.
+    settings.tls.insecure_skip_verify = true;
+    assert!(Client::new(&settings).is_err());
+    settings.tls.ca_file = Some(write(&dir, "empty.pem", "not a certificate\n"));
+    let error = Client::new(&settings).expect_err("refused");
+    assert!(
+        error.to_string().contains("holds no PEM certificate"),
+        "{error}"
+    );
 }
 
 /// A 200 whose body never finishes is a success at once, posted once: the body is never read,

@@ -24,6 +24,7 @@
 
 //! The healthcheck's URL and its answers.
 
+use std::io::Write as _;
 use std::path::Path;
 
 use super::{healthz_url, probe, run_healthcheck};
@@ -82,8 +83,19 @@ async fn only_a_200_is_healthy() {
         )
     );
 
-    let redirect = FakeAlertmanager::start(Vec::new(), Reply::status("302 Found")).await;
+    // A redirect to a healthy destination is still not a 200: the probe does not follow it.
+    let redirect = FakeAlertmanager::start(
+        Vec::new(),
+        Reply::Complete {
+            status_line: "302 Found".to_owned(),
+            headers: vec![("Location".to_owned(), format!("{}/healthz", healthy.url()))],
+            body: Vec::new(),
+        },
+    )
+    .await;
     assert_eq!(probed(&redirect).await.0, 1);
+    assert_eq!(redirect.requests().len(), 1);
+    assert_eq!(healthy.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -124,6 +136,34 @@ async fn the_address_is_read_tolerantly() {
         out.starts_with("healthcheck: server.listen_address (environment variable GOTILERT_SERVER__LISTEN_ADDRESS): "),
         "{out}"
     );
+
+    // A server section that does not decode has no address to probe, not the default one; an
+    // unknown key or a bad shutdown_timeout beside a valid address leaves that address usable.
+    for (yaml, expected) in [
+        ("server: null\n".to_owned(), 1),
+        ("server: 8008\n".to_owned(), 1),
+        (
+            format!(
+                "server: {{ listen_address: \"127.0.0.1:{port}\", shutdown_timeout: x, bogus: 1 }}\n"
+            ),
+            0,
+        ),
+    ] {
+        let mut config = tempfile::Builder::new()
+            .suffix(".yaml")
+            .tempfile()
+            .expect("a config file");
+        config
+            .write_all(yaml.as_bytes())
+            .expect("the configuration");
+        let mut out = Vec::new();
+        let code = run_healthcheck(config.path(), true, &[], &mut out).await;
+        let out = String::from_utf8(out).expect("text");
+        assert_eq!(code, expected, "{yaml}{out}");
+        if expected == 1 {
+            assert!(out.starts_with("healthcheck: server"), "{out}");
+        }
+    }
 
     let mut out = Vec::new();
     let code = run_healthcheck(missing, true, &[], &mut out).await;

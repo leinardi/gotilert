@@ -61,6 +61,9 @@ pub const HEALTHCHECK_REASON_LIMIT: usize = 4096;
 /// The key the probe reads.
 const LISTEN_ADDRESS_KEY: &str = "server.listen_address";
 
+/// The section that holds it.
+const SERVER_KEY: &str = "server";
+
 /// The `/healthz` URL of a gotilert listening on `address`.
 #[must_use]
 pub fn healthz_url(address: ListenAddress) -> String {
@@ -92,11 +95,13 @@ pub async fn run_healthcheck(
             return 1;
         }
     };
-    if let Some(problem) = draft
-        .problems
-        .iter()
-        .find(|problem| problem.key == LISTEN_ADDRESS_KEY)
-    {
+    // A `server` that is not a mapping (`server: 8008`) leaves no address, and probing the
+    // default one could reach another gateway; an unknown key under a valid `server`, also
+    // reported under `server`, leaves the address it has.
+    if let Some(problem) = draft.problems.iter().find(|problem| {
+        problem.key == LISTEN_ADDRESS_KEY
+            || (problem.key == SERVER_KEY && draft.listen_address.is_none())
+    }) {
         let _ = writeln!(
             out,
             "healthcheck: {LISTEN_ADDRESS_KEY} ({}): {}",

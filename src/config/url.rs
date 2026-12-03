@@ -60,6 +60,9 @@ pub enum InvalidUrl {
     /// It carries a query or a fragment.
     #[error("the URL must not carry a query or a fragment")]
     Query,
+    /// Its explicit port is not a number from 1 to 65535.
+    #[error("the port must be a number from 1 to 65535")]
+    Port,
 }
 
 impl FromStr for AlertmanagerUrl {
@@ -81,6 +84,15 @@ impl FromStr for AlertmanagerUrl {
         }
         if authority.host().is_empty() {
             return Err(InvalidUrl::Host);
+        }
+        // `http` keeps a port it cannot convert (`:65536`) in the authority but reports none, and
+        // the connector would then dial the scheme's default port instead.
+        let port = authority
+            .as_str()
+            .strip_prefix(authority.host())
+            .ok_or(InvalidUrl::Syntax)?;
+        if !port.is_empty() && !matches!(authority.port_u16(), Some(1..)) {
+            return Err(InvalidUrl::Port);
         }
         if uri.query().is_some() {
             return Err(InvalidUrl::Query);

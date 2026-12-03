@@ -28,7 +28,8 @@
 //!
 //! Routes: `POST /message` (Gotify's), `GET /healthz` (always `ok`), `GET /readyz`
 //! (Alertmanager's `/-/ready`) and `GET /metrics`. Every error is answered in Gotify's shape
-//! (`error.rs`). Every request is logged and counted under bounded labels; the log has the
+//! (`error.rs`), except the `503` of `/readyz`: a probe's answer, plain text with the reason, as
+//! 1.x's. Every request is logged and counted under bounded labels; the log has the
 //! method, the path without its query (where a token may be), the status and the duration.
 
 mod error;

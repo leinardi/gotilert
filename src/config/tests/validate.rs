@@ -164,6 +164,14 @@ fn the_url_keeps_its_base_path_and_refuses_credentials() {
         config.alertmanager.url.ready(),
         "https://am.example:9093/prefix/-/ready"
     );
+    for url in [
+        "http://am.example",
+        "http://[::1]:65535",
+        "https://[fd00::2]/am",
+    ] {
+        let config = load(&MINIMAL.replace("http://alertmanager.example.local", url)).expect(url);
+        assert_eq!(config.alertmanager.url.to_string(), url);
+    }
 
     for (url, rule) in [
         (
@@ -181,6 +189,16 @@ fn the_url_keeps_its_base_path_and_refuses_credentials() {
             "the URL must not carry a query or a fragment",
         ),
         ("http:// am", "not a URL such as http://alertmanager:9093"),
+        (
+            "http://am:65536",
+            "the port must be a number from 1 to 65535",
+        ),
+        ("http://am:0", "the port must be a number from 1 to 65535"),
+        ("'http://am:'", "the port must be a number from 1 to 65535"),
+        (
+            "http://[::1]:99999",
+            "the port must be a number from 1 to 65535",
+        ),
     ] {
         assert_eq!(
             problems(&MINIMAL.replace("http://alertmanager.example.local", url)),

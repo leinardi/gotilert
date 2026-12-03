@@ -57,11 +57,12 @@ memory footprint when idle. Exact usage depends on the platform and the containe
 
 - `GET /healthz` → `200 ok`
 - `GET /readyz` → `200 ok` when Alertmanager's `/-/ready` answers `200` within 2s, `503` with
-  the reason otherwise
+  the reason as plain text otherwise
 - `GET /metrics` → Prometheus metrics, in the OpenMetrics text format
 - `POST /message` → Gotify-ish JSON response (and forwards to Alertmanager)
 
-The probes and `/metrics` also answer `HEAD`. Every error is a JSON body in Gotify's shape:
+The probes and `/metrics` also answer `HEAD`. Every error but the `503` of `/readyz` is a JSON
+body in Gotify's shape:
 
 ```json
 {"error":"Forbidden","errorCode":403,"errorDescription":"missing or invalid token"}

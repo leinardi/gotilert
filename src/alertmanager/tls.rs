@@ -62,6 +62,9 @@ pub(super) fn client_config_with(
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()?;
+    // A `ca_file` that cannot be read or holds no certificate fails the start even when no chain
+    // is verified, so a broken path is not hidden until verification is turned on.
+    let roots = roots(native, settings.ca_file.as_deref())?;
     let config = if settings.insecure_skip_verify {
         builder
             .dangerous()
@@ -70,7 +73,6 @@ pub(super) fn client_config_with(
             }))
             .with_no_client_auth()
     } else {
-        let roots = roots(native, settings.ca_file.as_deref())?;
         if https && roots.is_empty() {
             return Err(BuildError::NoRoots);
         }
