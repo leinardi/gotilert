@@ -35,7 +35,9 @@
 //! versions to gh-composite-actions' setup-zigbuild, checked against it too; that action checks the
 //! archives against its own default digests, which no test here compares.
 
-use repo_meta::toolchain::{PinSource, one_value, rust_release, toolchain_targets};
+use repo_meta::toolchain::{
+    PinSource, PinValue, make_value, one_value, rust_release, toolchain_targets,
+};
 use repo_meta::yaml::{self, Value};
 use repo_meta::{Problem, report};
 
@@ -50,6 +52,7 @@ fn make() -> std::process::Command {
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
         .arg("--no-print-directory")
         .env_remove("MAKEFLAGS")
+        .env_remove("GNUMAKEFLAGS")
         .env_remove("MFLAGS")
         .env_remove("MAKEOVERRIDES");
     command
@@ -61,16 +64,15 @@ fn make() -> std::process::Command {
 #[test]
 fn release_settings_ignore_environment_but_keep_command_line_overrides() {
     let makefile = meta::repo().read(RELEASE_PINS);
-    let names: Vec<&str> = makefile
-        .lines()
-        .filter(|line| line.starts_with("RUST_RELEASE_"))
-        .filter_map(|line| line.split_once(" := ").map(|(name, _)| name))
-        .collect();
+    let settings = release_settings(&makefile);
     assert!(
-        names.len() >= 13,
-        "{RELEASE_PINS} sets only {names:?} with :="
+        settings.len() >= 13,
+        "{RELEASE_PINS} sets only {settings:?}"
     );
-    for name in names {
+    let problems = operator_problems(&settings);
+    assert!(problems.is_empty(), "{}", report(&problems));
+    for (name, _) in settings {
+        let name = name.as_str();
         let print = format!("--eval=print-release-setting: ; @printf '%s' '$({name})'");
         let baseline = make()
             .arg(&print)
@@ -96,6 +98,54 @@ fn release_settings_ignore_environment_but_keep_command_line_overrides() {
     }
 }
 
+/// Every `RUST_RELEASE_*` assignment of the Makefile `content`, whatever its operator: (name,
+/// operator).
+fn release_settings(content: &str) -> Vec<(String, String)> {
+    let assignment = repo_meta::pattern(
+        r"(?m)^(?:(?:export|override)[ \t]+)*(RUST_RELEASE_[A-Za-z0-9_.\-]+)[ \t]*(:::=|::=|:=|\?=|\+=|!=|=)",
+    );
+    assignment
+        .captures_iter(content)
+        .map(|captures| (captures[1].to_owned(), captures[2].to_owned()))
+        .collect()
+}
+
+/// Each release setting not assigned with `:=`, which an environment variable could change.
+fn operator_problems(settings: &[(String, String)]) -> Vec<Problem> {
+    settings
+        .iter()
+        .filter(|(_, operator)| operator != ":=")
+        .map(|(name, operator)| {
+            Problem::at(
+                RELEASE_PINS,
+                format!("{name} is set with {operator}, want :="),
+            )
+        })
+        .collect()
+}
+
+/// The negative control: a release setting of the real Makefile assigned with `?=` or `=` is
+/// still read, and refused.
+#[test]
+fn a_release_setting_not_set_with_colon_equals_is_refused() {
+    let makefile = meta::repo().read(RELEASE_PINS);
+    for operator in ["?=", "=", "+="] {
+        let broken = edited(
+            &makefile,
+            "RUST_RELEASE_ZIG_VERSION := ",
+            &format!("RUST_RELEASE_ZIG_VERSION {operator} "),
+        );
+        let settings = release_settings(&broken);
+        assert_eq!(
+            settings.len(),
+            release_settings(&makefile).len(),
+            "{operator}"
+        );
+        let problems = operator_problems(&settings);
+        assert_eq!(problems.len(), 1, "{operator}: {}", report(&problems));
+    }
+}
+
 const DOCKERFILE: &str = "deployments/docker/Dockerfile";
 const RELEASE_PINS: &str = "Makefile";
 const RUST_TOOLCHAIN: &str = "rust-toolchain.toml";
@@ -107,10 +157,10 @@ const SCHEDULED_SCAN: &str = ".github/workflows/scheduled-scan.yaml";
 /// The `X.Y` line of the release in the `dhi.io/rust` tag of a `FROM`.
 const IMAGE_TAG_LINE: &str = r"(?mi)^[ \t]*FROM[ \t]+(?:--\S+[ \t]+)*dhi\.io/rust:(\d+\.\d+)\.\d+-";
 const ZIG_DOCKERFILE: &str = r"(?m)^ARG ZIG_VERSION=(\S+)$";
-/// The `zig-version` input of gh-composite-actions' setup-zigbuild, in CI and the release.
-const ZIG_ACTION: &str = r#"(?m)^\s*zig-version:\s*"?([\d.]+)"#;
+/// gh-composite-actions' setup-zigbuild, whose `zig-version` and `cargo-zigbuild-version` inputs CI
+/// and the release set.
+const SETUP_ZIGBUILD: &str = "leinardi/gh-composite-actions/setup-zigbuild";
 const ZIGBUILD_DOCKERFILE: &str = r"(?m)^ARG CARGO_ZIGBUILD_VERSION=(\S+)$";
-const ZIGBUILD_ACTION: &str = r#"(?m)^\s*cargo-zigbuild-version:\s*"?([\d.]+)"#;
 /// shellcheck-py adds a fourth component of its own (v0.11.0.1), so only the first three count.
 const SHELLCHECK_HOOK: &str =
     r"repo: https://github\.com/shellcheck-py/shellcheck-py\s+rev:\s*v?(\d+\.\d+\.\d+)(?:\.\d+)?";
@@ -161,6 +211,7 @@ fn github_yaml() -> Vec<(String, String)> {
 /// silently change nothing.
 fn edited(content: &str, from: &str, to: &str) -> String {
     assert!(content.contains(from), "{from:?} is gone");
+    assert_ne!(from, to, "the edit changes nothing");
     content.replacen(from, to, 1)
 }
 
@@ -175,6 +226,56 @@ fn source(edit: Edit, file: &str, pattern: &str) -> PinSource {
 /// The same file for a preset source.
 fn read(edit: Edit, file: &str) -> String {
     edit(file, meta::repo().read(file))
+}
+
+/// The whole `input` of every setup-zigbuild step in `file` (whose content `edit` has applied),
+/// read from its parsed `with:`; a file with no such step, or a step without the input, is a
+/// problem.
+fn zigbuild_inputs(edit: Edit, file: &str, input: &str) -> (Vec<PinValue>, Vec<Problem>) {
+    let document = match yaml::parse(file, &read(edit, file)) {
+        Ok(document) => document,
+        Err(problem) => return (Vec::new(), vec![problem]),
+    };
+    let steps: Vec<_> = yaml::action_steps(file, &document)
+        .into_iter()
+        .filter(|step| step.action == SETUP_ZIGBUILD)
+        .collect();
+    if steps.is_empty() {
+        return (
+            Vec::new(),
+            vec![Problem::at(file, format!("has no {SETUP_ZIGBUILD} step"))],
+        );
+    }
+    let mut values = Vec::new();
+    let mut problems = Vec::new();
+    for step in steps {
+        match step.with.get(input) {
+            Some(value) => values.push(PinValue::new(value, file)),
+            None => problems.push(Problem::at(
+                file,
+                format!("a {SETUP_ZIGBUILD} step sets no {input}"),
+            )),
+        }
+    }
+    (values, problems)
+}
+
+/// One value of `what` across `sources` and the setup-zigbuild `input` of CI and the release.
+fn with_zigbuild_inputs(
+    edit: Edit,
+    what: &str,
+    sources: &[PinSource],
+    input: &str,
+) -> Vec<Problem> {
+    let mut values = Vec::new();
+    let mut problems = Vec::new();
+    for file in [CI_WORKFLOW, RELEASE_WORKFLOW] {
+        let (found, missing) = zigbuild_inputs(edit, file, input);
+        values.extend(found);
+        problems.extend(missing);
+    }
+    problems.extend(one_value(what, sources, &values));
+    problems
 }
 
 /// A release setting of the Makefile: `NAME := value`.
@@ -212,25 +313,23 @@ fn pin_problems(edit: Edit) -> Vec<Problem> {
         ],
         &[],
     ));
-    problems.extend(one_value(
+    problems.extend(with_zigbuild_inputs(
+        edit,
         "zig",
         &[
             release_pin(edit, "RUST_RELEASE_ZIG_VERSION"),
             source(edit, DOCKERFILE, ZIG_DOCKERFILE),
-            source(edit, CI_WORKFLOW, ZIG_ACTION),
-            source(edit, RELEASE_WORKFLOW, ZIG_ACTION),
         ],
-        &[],
+        "zig-version",
     ));
-    problems.extend(one_value(
+    problems.extend(with_zigbuild_inputs(
+        edit,
         "cargo-zigbuild",
         &[
             release_pin(edit, "RUST_RELEASE_CARGO_ZIGBUILD_VERSION"),
             source(edit, DOCKERFILE, ZIGBUILD_DOCKERFILE),
-            source(edit, CI_WORKFLOW, ZIGBUILD_ACTION),
-            source(edit, RELEASE_WORKFLOW, ZIGBUILD_ACTION),
         ],
-        &[],
+        "cargo-zigbuild-version",
     ));
     for arch in ["x86_64", "aarch64"] {
         problems.extend(one_value(
@@ -292,17 +391,69 @@ fn pins_are_one_value() {
         .unwrap_or_else(|problem| panic!("{problem}"));
 }
 
+/// Each of `targets` whose `rust-std` digest the Makefile `pins` does not assign as 64 hex
+/// digits; a commented-out or empty assignment is none.
+fn rust_std_digest_problems(pins: &str, targets: &[String]) -> Vec<Problem> {
+    let digest = repo_meta::pattern("^[0-9a-f]{64}$");
+    targets
+        .iter()
+        .filter(|target| {
+            !make_value(pins, &format!("RUST_RELEASE_RUST_STD_SHA256_{target}"))
+                .is_some_and(|value| digest.is_match(&value))
+        })
+        .map(|target| {
+            Problem::at(
+                RELEASE_PINS,
+                format!("records no 64-hex-digit rust-std digest for {target}"),
+            )
+        })
+        .collect()
+}
+
 /// Every target rust-toolchain.toml installs has a `rust-std` digest in the Makefile.
 #[test]
 fn every_toolchain_target_has_a_rust_std_digest() {
     let pins = meta::repo().read(RELEASE_PINS);
     let targets = toolchain_targets(&meta::repo().read(RUST_TOOLCHAIN));
     assert!(!targets.is_empty(), "{RUST_TOOLCHAIN} names no target");
-    for target in targets {
-        assert!(
-            pins.contains(&format!("RUST_RELEASE_RUST_STD_SHA256_{target} :=")),
-            "{RELEASE_PINS} records no rust-std digest for {target}"
-        );
+    let problems = rust_std_digest_problems(&pins, &targets);
+    assert!(problems.is_empty(), "{}", report(&problems));
+}
+
+/// The negative control, on copies of the real Makefile: an empty digest, one commented out, and a
+/// target no digest is recorded for, whose name a comment carries.
+#[test]
+fn a_missing_rust_std_digest_is_refused() {
+    let pins = meta::repo().read(RELEASE_PINS);
+    let targets = toolchain_targets(&meta::repo().read(RUST_TOOLCHAIN));
+    let target = targets
+        .first()
+        .unwrap_or_else(|| panic!("{RUST_TOOLCHAIN} names no target"));
+    let name = format!("RUST_RELEASE_RUST_STD_SHA256_{target}");
+    let value = make_value(&pins, &name).unwrap_or_else(|| panic!("no {name}"));
+    let assignment = format!("{name} := {value}");
+    let extra = "riscv64gc-unknown-linux-musl".to_owned();
+    let mut more_targets = targets.clone();
+    more_targets.push(extra.clone());
+    for (case, pins, targets) in [
+        (
+            "empty",
+            edited(&pins, &assignment, &format!("{name} :=")),
+            targets.clone(),
+        ),
+        (
+            "commented out",
+            edited(&pins, &assignment, &format!("# {assignment}")),
+            targets.clone(),
+        ),
+        (
+            "a target with only a comment",
+            format!("{pins}# RUST_RELEASE_RUST_STD_SHA256_{extra} := {value}\n"),
+            more_targets.clone(),
+        ),
+    ] {
+        let problems = rust_std_digest_problems(&pins, &targets);
+        assert_eq!(problems.len(), 1, "{case}: {}", report(&problems));
     }
 }
 
@@ -333,6 +484,11 @@ fn rust_pin_rules_refuse_each_edit() {
         .rsplit_once('.')
         .map_or(release.as_str(), |(line, _)| line);
     let other_line = format!("{line}0");
+    let other_patch = if release.ends_with(".99") {
+        format!("{line}.98")
+    } else {
+        format!("{line}.99")
+    };
     let channel = format!("channel = \"{release}\"");
     let msrv = format!("rust-version = \"{line}\"");
     let image_tag = format!("dhi.io/rust:{release}-");
@@ -350,7 +506,7 @@ fn rust_pin_rules_refuse_each_edit() {
             "a toolchain of another patch",
             RUST_TOOLCHAIN,
             channel.clone(),
-            format!("channel = \"{line}.99\""),
+            format!("channel = \"{other_patch}\""),
             1,
         ),
         (
@@ -378,14 +534,14 @@ fn rust_pin_rules_refuse_each_edit() {
             "standard libraries of another patch",
             DOCKERFILE,
             argument,
-            format!("ARG RUST_VERSION={line}.99"),
+            format!("ARG RUST_VERSION={other_patch}"),
             1,
         ),
         (
             "the Makefile's rust-std of another patch",
             RELEASE_PINS,
             format!("RUST_RELEASE_RUST_STD_VERSION := {release}"),
-            format!("RUST_RELEASE_RUST_STD_VERSION := {line}.99"),
+            format!("RUST_RELEASE_RUST_STD_VERSION := {other_patch}"),
             1,
         ),
     ]);
@@ -470,7 +626,11 @@ fn tool_pin_rules_refuse_each_edit() {
             "a rust-std digest in the Makefile",
             RELEASE_PINS,
             digest.to_owned(),
-            format!("{}0", &digest[..63]),
+            format!(
+                "{}{}",
+                &digest[..63],
+                if digest.ends_with('0') { '1' } else { '0' }
+            ),
             1,
         ),
         (
@@ -490,12 +650,66 @@ fn tool_pin_rules_refuse_each_edit() {
     ]);
 }
 
-/// The Trivy pins under .github, one problem per file that writes one.
+/// Whether `node` or anything in it has a Trivy version key (`trivy-version`, `TRIVY_VERSION`),
+/// however the key is quoted, or a step that uses setup-trivy.
+fn pins_trivy(node: &Value) -> bool {
+    match node {
+        Value::Object(map) => map.iter().any(|(key, value)| {
+            key == "trivy-version"
+                || key == "TRIVY_VERSION"
+                || (key == "uses"
+                    && value
+                        .as_str()
+                        .is_some_and(|uses| uses.starts_with("aquasecurity/setup-trivy")))
+                || pins_trivy(value)
+        }),
+        Value::Array(items) => items.iter().any(pins_trivy),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    }
+}
+
+/// The negative control of the workflow inputs, on the real files: an input that only starts with
+/// the pin is another version.
+#[test]
+fn workflow_tool_versions_are_compared_whole() {
+    let input_line = |file: &str, input: &str| {
+        meta::repo()
+            .read(file)
+            .lines()
+            .find(|line| line.trim_start().starts_with(&format!("{input}: ")))
+            .unwrap_or_else(|| panic!("{file} sets no {input}"))
+            .to_owned()
+    };
+    let zig_ci = input_line(CI_WORKFLOW, "zig-version");
+    let zigbuild_release = input_line(RELEASE_WORKFLOW, "cargo-zigbuild-version");
+    assert_refused(vec![
+        (
+            "zig in CI with a suffix",
+            CI_WORKFLOW,
+            format!("{zig_ci}\n"),
+            format!("{zig_ci}-dev\n"),
+            1,
+        ),
+        (
+            "cargo-zigbuild in the release with a suffix",
+            RELEASE_WORKFLOW,
+            format!("{zigbuild_release}\n"),
+            format!("{zigbuild_release}-dev\n"),
+            1,
+        ),
+    ]);
+}
+
+/// The Trivy pins under .github, one problem per file that writes one: in its text, or among the
+/// keys of its parsed YAML, so a quoted key counts too.
 fn trivy_pin_problems(files: &[(String, String)]) -> Vec<Problem> {
     let pin = repo_meta::pattern(TRIVY_PIN);
     files
         .iter()
-        .filter(|(_, content)| pin.is_match(content))
+        .filter(|(file, content)| {
+            pin.is_match(content)
+                || yaml::parse(file, content).is_ok_and(|document| pins_trivy(&document))
+        })
         .map(|(file, _)| {
             Problem::at(
                 file,
@@ -521,10 +735,23 @@ fn trivy_pins_are_recognized() {
         "        with:\n          trivy-version: 0.76.2\n",
         "env:\n  TRIVY_VERSION: v0.76.2\n",
         "      - uses: aquasecurity/setup-trivy@0000000000000000000000000000000000000000 # v0.3.1\n",
+        "        with:\n          \"trivy-version\": 0.76.2\n",
+        "env:\n  'TRIVY_VERSION': v0.76.2\n",
     ] {
         let problems = trivy_pin_problems(&[(SCHEDULED_SCAN.to_owned(), sample.to_owned())]);
         assert_eq!(problems.len(), 1, "{sample:?}: {}", report(&problems));
     }
+
+    // A quoted key in a copy of the real workflow, on its amd64 scan.
+    let scan = "          platform: linux/amd64\n";
+    let content = meta::repo().read(SCHEDULED_SCAN);
+    let pinned = edited(
+        &content,
+        scan,
+        &format!("{scan}          \"trivy-version\": 0.76.2\n"),
+    );
+    let problems = trivy_pin_problems(&[(SCHEDULED_SCAN.to_owned(), pinned)]);
+    assert_eq!(problems.len(), 1, "{}", report(&problems));
 }
 
 const PRE_COMMIT_CONFIG: &str = ".pre-commit-config.yaml";

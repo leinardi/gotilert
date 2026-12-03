@@ -31,8 +31,9 @@
 
 use std::sync::LazyLock;
 
-use repo_meta::report;
 use repo_meta::vacuous::{AllowedFragment, Hit, VacuousFlags};
+use repo_meta::yaml;
+use repo_meta::{Problem, report};
 
 /// The flags none of the files that define gates may carry, outside [`ALLOWED_FRAGMENTS`]: the
 /// core set and the Rust one (a test run that only compiles, lints capped or allowed wholesale,
@@ -75,11 +76,9 @@ fn sample_hits(sample: &str) -> Vec<Hit> {
     vacuous_hits("Makefile", sample, &mut [false; ALLOWED_FRAGMENTS.len()])
 }
 
-/// Go: `TestNoVacuousFlags`. Scans the files that define gates: the Makefile and its fragments,
-/// the pre-commit configuration and every YAML file under .github, the workflows included. An
-/// exception that matches nothing is reported too.
-#[test]
-fn no_vacuous_flags() {
+/// The files that define gates, with their text: the Makefile and its fragments, the pre-commit
+/// configuration and every YAML file under .github, the workflows included.
+fn gate_files() -> Vec<(String, String)> {
     let repo = meta::repo();
     let fragments = repo.files_under(".mk", &[".mk"]);
     assert!(
@@ -94,9 +93,138 @@ fn no_vacuous_flags() {
     let mut files = vec!["Makefile".to_owned(), ".pre-commit-config.yaml".to_owned()];
     files.extend(fragments);
     files.extend(workflows);
+    repo.read_all(&files)
+}
 
-    let problems = FLAGS.problems(&repo.read_all(&files), &ALLOWED_FRAGMENTS);
+/// Go: `TestNoVacuousFlags`. Scans [`gate_files`]. An exception that matches nothing is reported
+/// too.
+#[test]
+fn no_vacuous_flags() {
+    let problems = FLAGS.problems(&gate_files(), &ALLOWED_FRAGMENTS);
     assert!(problems.is_empty(), "{}", report(&problems));
+}
+
+/// The negative control on the real files: CI's test step made to pass on failure, in a copy of
+/// ci.yaml read through [`gate_files`], is the one problem, at its file and line.
+#[test]
+fn a_vacuous_flag_in_a_real_gate_file_is_refused() {
+    let file = ".github/workflows/ci.yaml";
+    let step = "        run: cargo test --workspace --locked\n";
+    let mut files = gate_files();
+    let (_, content) = files
+        .iter_mut()
+        .find(|(path, _)| path == file)
+        .unwrap_or_else(|| panic!("{file} is not a gate file"));
+    let at = content
+        .find(step)
+        .unwrap_or_else(|| panic!("{file} has no {step:?}"));
+    let line = content[..at].matches('\n').count() + 1;
+    content.replace_range(at..at + step.len(), &step.replace('\n', " || true\n"));
+    let problems = FLAGS.problems(&files, &ALLOWED_FRAGMENTS);
+    assert_eq!(problems.len(), 1, "{}", report(&problems));
+    assert_eq!(
+        problems[0].location,
+        format!("{file}:{line}"),
+        "{}",
+        report(&problems)
+    );
+}
+
+const RELEASE_WORKFLOW: &str = ".github/workflows/release.yaml";
+/// The condition of a recovery that reuses a published image, which the one step that may
+/// continue on error carries.
+const REUSE_CONDITION: &str = "steps.mode.outputs.mode == 'reuse'";
+
+/// What is wrong with the `continue-on-error` directives of the release workflow `content`: the
+/// allowed fragment is excused anywhere in the file by the line scan, so here each one must sit on
+/// a trivy-gate scan of the reused image (an id `reuse-scan-*`, under [`REUSE_CONDITION`]), never
+/// on a job or on a scan that gates a release.
+fn continue_on_error_problems(content: &str) -> Vec<Problem> {
+    let document = match yaml::parse(RELEASE_WORKFLOW, content) {
+        Ok(document) => document,
+        Err(problem) => return vec![problem],
+    };
+    let Some(jobs) = document["jobs"].as_object() else {
+        return vec![Problem::at(RELEASE_WORKFLOW, "has no jobs")];
+    };
+    let mut problems = Vec::new();
+    let mut reused = 0;
+    for (name, job) in jobs {
+        if job.get("continue-on-error").is_some() {
+            problems.push(Problem::at(
+                RELEASE_WORKFLOW,
+                format!("job {name} continues on error"),
+            ));
+        }
+        for step in job["steps"].as_array().into_iter().flatten() {
+            if step.get("continue-on-error").is_none() {
+                continue;
+            }
+            let text = |key: &str| step[key].as_str().unwrap_or_default().to_owned();
+            if text("id").starts_with("reuse-scan-")
+                && text("if").contains(REUSE_CONDITION)
+                && text("uses").contains("/trivy-gate@")
+            {
+                reused += 1;
+            } else {
+                problems.push(Problem::at(
+                    RELEASE_WORKFLOW,
+                    format!(
+                        "step {:?} of job {name} continues on error; only the scans of a reused \
+                         image may",
+                        text("name")
+                    ),
+                ));
+            }
+        }
+    }
+    if reused == 0 {
+        problems.push(Problem::at(
+            RELEASE_WORKFLOW,
+            "no scan of a reused image continues on error; the check would pass on nothing",
+        ));
+    }
+    problems
+}
+
+/// The release's one allowed `continue-on-error` is on the scans of a reused image only.
+#[test]
+fn only_the_reused_image_scans_continue_on_error() {
+    let problems = continue_on_error_problems(&meta::repo().read(RELEASE_WORKFLOW));
+    assert!(problems.is_empty(), "{}", report(&problems));
+}
+
+/// The negative control, on a copy of the real release.yaml: the allowed directive moved from a
+/// reused-image scan onto the scan that gates the tag passes the line scan, and is refused here.
+#[test]
+fn continue_on_error_on_a_required_scan_is_refused() {
+    let content = meta::repo().read(RELEASE_WORKFLOW);
+    let directive = format!("        {}\n", ALLOWED_FRAGMENTS[2].fragment);
+    let required = "      - name: Scan the linux/amd64 image\n";
+    assert!(content.contains(&directive), "{directive:?} is gone");
+    assert!(content.contains(required), "{required:?} is gone");
+    let moved = content.replacen(&directive, "", 1).replacen(
+        required,
+        &format!("{required}{directive}"),
+        1,
+    );
+    assert!(
+        FLAGS
+            .problems(
+                &[(RELEASE_WORKFLOW.to_owned(), moved.clone())],
+                &ALLOWED_FRAGMENTS
+            )
+            .iter()
+            .all(|problem| problem.message.contains("matches nothing")),
+        "the line scan already refuses the moved directive"
+    );
+    let problems = continue_on_error_problems(&moved);
+    assert_eq!(problems.len(), 1, "{}", report(&problems));
+    assert!(
+        problems[0].message.contains("Scan the linux/amd64 image"),
+        "{}",
+        report(&problems)
+    );
 }
 
 /// Go: `TestVacuousFlagsAreRecognized`, the negative control: each flag, written as a gate would

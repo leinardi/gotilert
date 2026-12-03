@@ -61,7 +61,7 @@ const BINARIES: &[(&str, &str)] = &[
 /// A well-formed digest, for the negative controls that pin a base by one.
 const ANY_DIGEST: &str = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const ENTRYPOINT: &str = r#"ENTRYPOINT ["/usr/local/bin/gotilert"]"#;
-/// The fixed non-root user, set in the base so both targets run as it.
+/// The fixed non-root user, set once in the base and by no target, so both targets run as it.
 const USER: &str = "USER 65532:65532";
 /// The command of the health check, set in the base so both targets probe their own `/healthz`.
 const HEALTHCHECK_CMD: &str = r#"CMD ["/usr/local/bin/gotilert", "--healthcheck"]"#;
@@ -197,6 +197,16 @@ fn stage_problems(content: &str) -> Vec<Problem> {
     problems
 }
 
+/// The USER instructions of `stage`, as [`Stage::joined`] writes them.
+fn users(stage: &Stage) -> Vec<String> {
+    stage
+        .instructions
+        .iter()
+        .filter(|instruction| instruction.keyword == "USER")
+        .map(|instruction| format!("USER {}", instruction.args))
+        .collect()
+}
+
 /// What is wrong with the posture of the shipped stages: no shipped stage runs, fetches or sets a
 /// shell; the base sets the user, the port, the health check and the entrypoint, so both targets
 /// run them; the runtime target carries exactly the OCI labels.
@@ -224,8 +234,14 @@ fn posture_problems(stages: &[Stage]) -> Vec<Problem> {
             .iter()
             .map(|&(key, value)| (key.to_owned(), value.to_owned()))
             .collect();
-        let description = labels.get(DESCRIPTION).cloned().unwrap_or_default();
-        if !description.is_empty() {
+        let description = labels.get(DESCRIPTION).cloned();
+        if description.as_deref().is_none_or(str::is_empty) {
+            problems.push(Problem::at(
+                SHIPPED_DOCKERFILE,
+                format!("the runtime target has no {DESCRIPTION}, or an empty one"),
+            ));
+        }
+        if let Some(description) = description {
             wanted.insert(DESCRIPTION.to_owned(), description);
         }
         if labels != wanted {
@@ -237,9 +253,27 @@ fn posture_problems(stages: &[Stage]) -> Vec<Problem> {
             ));
         }
     }
+    for name in ["prebuilt", "runtime"] {
+        if let Ok(stage) = named(stages, name)
+            && let users = users(stage)
+            && !users.is_empty()
+        {
+            problems.push(Problem::at(
+                SHIPPED_DOCKERFILE,
+                format!("stage {name:?} sets {users:?}, overriding the base's {USER}"),
+            ));
+        }
+    }
     match named(stages, "base") {
         Ok(stage) => {
-            for line in [ENTRYPOINT, USER, EXPOSE] {
+            let users = users(stage);
+            if users != [USER] {
+                problems.push(Problem::at(
+                    SHIPPED_DOCKERFILE,
+                    format!("stage \"base\" sets the users {users:?}, want exactly {USER}"),
+                ));
+            }
+            for line in [ENTRYPOINT, EXPOSE] {
                 if !runs(stage, line) {
                     problems.push(Problem::at(
                         SHIPPED_DOCKERFILE,
@@ -315,6 +349,10 @@ fn frontend_rule_refuses_each_edit() {
         assert_eq!(problems.len(), 1, "{name}: {}", report(&problems));
     }
 }
+
+/// The description label's line as both targets write it, up to the next label.
+const DESCRIPTION_LINE: &str = "\torg.opencontainers.image.description=\"Gotify-compatible gateway that \
+                                forwards notifications to Alertmanager\" \\\n\t";
 
 /// The created label's line as both targets write it.
 const CREATED: &str = "\torg.opencontainers.image.created=\"${DATE}\" \\\n";
@@ -660,12 +698,31 @@ fn posture_rules_refuse_each_edit() {
         ),
         (
             "no description on either target",
+            edited_all(&content, DESCRIPTION_LINE, "\t", 2),
+        ),
+        (
+            "an empty description on both targets",
             edited_all(
                 &content,
-                "org.opencontainers.image.description=",
-                "org.opencontainers.image.summary=",
+                DESCRIPTION_LINE,
+                &format!("\t{DESCRIPTION}=\"\" \\\n\t"),
                 2,
             ),
+        ),
+        (
+            "root in the prebuilt target",
+            edit("COPY --from=dist", "USER 0:0\nCOPY --from=dist"),
+        ),
+        (
+            "root in the runtime target",
+            edit(
+                "COPY --from=build /out/gotilert",
+                "USER 0:0\nCOPY --from=build /out/gotilert",
+            ),
+        ),
+        (
+            "root after the user in the base",
+            edit(USER, &format!("{USER}\nUSER 0:0")),
         ),
     ] {
         let problems = stage_problems(&broken);

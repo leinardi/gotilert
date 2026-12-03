@@ -49,8 +49,31 @@ const GATES: CiGates<'static> = CiGates {
         "shellcheck",
         "yamllint",
     ],
-    skipped_hook_runners: &[("cargo-test", "rust"), ("cargo-deny", "rust")],
+    skipped_hook_runners: &[
+        ("cargo-test", "rust"),
+        ("cargo-deny", "rust"),
+        ("cargo-fmt", "rust"),
+        ("cargo-clippy", "rust"),
+        ("cargo-doc", "rust"),
+    ],
 };
+
+/// The gates `ci-result` must need by name, whatever jobs ci.yaml holds: [`GATES`] derives the
+/// gate set from the jobs present, so a gate removed from both the jobs and `needs` would pass it.
+const REQUIRED_GATES: &[&str] = &["pre-commit-all", "conventional-commits", "rust", "image"];
+
+/// For each hook `pre-commit-all` may skip, the command its runner job must run as a line of a
+/// `run` step: the hook's own entry, or the make target that wraps it.
+const HOOK_COMMANDS: &[(&str, &str)] = &[
+    ("cargo-test", "cargo test --workspace --locked"),
+    ("cargo-deny", "make rust-deny"),
+    ("cargo-fmt", "cargo fmt --all --check"),
+    (
+        "cargo-clippy",
+        "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
+    ),
+    ("cargo-doc", "make rust-doc"),
+];
 
 fn parse(file: &str, content: &str) -> Value {
     yaml::parse(file, content).unwrap_or_else(|problem| panic!("{problem}"))
@@ -85,6 +108,105 @@ fn pre_commit_all_skips_only_hooks_run_elsewhere() {
     assert!(problems.is_empty(), "{}", report(&problems));
 }
 
+/// The [`REQUIRED_GATES`] `ci-result` does not need.
+fn missing_gates(workflow: &Value) -> Vec<String> {
+    let jobs = yaml::jobs(workflow);
+    let needs = jobs
+        .get(GATES.result_job)
+        .map(|result| result.needs.clone())
+        .unwrap_or_default();
+    REQUIRED_GATES
+        .iter()
+        .filter(|gate| !needs.iter().any(|need| need == *gate))
+        .map(|gate| format!("{} does not need the {gate} job", GATES.result_job))
+        .collect()
+}
+
+/// `ci-result` needs every required gate by name, so removing a gate's job together with its
+/// `needs` entry cannot pass as a workflow with one gate fewer.
+#[test]
+fn ci_result_needs_every_required_gate() {
+    let missing = missing_gates(&read_yaml(CI_WORKFLOW));
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// The negative control, on a copy of the real ci.yaml with the image job and its `needs` entry
+/// removed: [`GATES`] passes it, the named list does not.
+#[test]
+fn a_gate_removed_from_jobs_and_needs_is_refused() {
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let jobs = workflow["jobs"]
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("ci.yaml has no jobs"));
+    assert!(jobs.remove("image").is_some(), "ci.yaml has no image job");
+    let needs = jobs["ci-result"]["needs"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("ci-result needs nothing"));
+    let before = needs.len();
+    needs.retain(|need| need.as_str() != Some("image"));
+    assert_eq!(needs.len() + 1, before, "ci-result does not need image");
+    assert!(
+        GATES.result_problems(&yaml::jobs(&workflow)).is_empty(),
+        "the derived gate set already refuses this copy"
+    );
+    assert_eq!(
+        missing_gates(&workflow),
+        ["ci-result does not need the image job"]
+    );
+}
+
+/// Each skipped hook whose runner job (from [`GATES`]) has no `run` step with a line that is the
+/// hook's command in [`HOOK_COMMANDS`]: a runner that no longer runs the hook leaves it run by
+/// nothing in CI.
+fn runner_problems(workflow: &Value) -> Vec<String> {
+    let jobs = yaml::jobs(workflow);
+    let mut problems = Vec::new();
+    for &(hook, runner) in GATES.skipped_hook_runners {
+        let Some(&(_, command)) = HOOK_COMMANDS.iter().find(|(name, _)| *name == hook) else {
+            problems.push(format!("{hook} has no command recorded"));
+            continue;
+        };
+        let runs = jobs.get(runner).is_some_and(|job| {
+            job.steps
+                .iter()
+                .filter_map(|step| step["run"].as_str())
+                .flat_map(str::lines)
+                .any(|line| line.trim() == command)
+        });
+        if !runs {
+            problems.push(format!("the {runner} job does not run {hook} ({command})"));
+        }
+    }
+    problems
+}
+
+/// Every job recorded to run a hook `pre-commit-all` skips runs that hook's command.
+#[test]
+fn every_skipped_hook_is_run_by_its_runner() {
+    let problems = runner_problems(&read_yaml(CI_WORKFLOW));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// The negative control, on a copy of the real ci.yaml without the rust job's cargo-deny step.
+#[test]
+fn a_runner_without_its_hook_is_refused() {
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let steps = workflow["jobs"]["rust"]["steps"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("the rust job has no steps"));
+    let before = steps.len();
+    steps.retain(|step| step["run"].as_str() != Some("make rust-deny"));
+    assert_eq!(
+        steps.len() + 1,
+        before,
+        "the rust job has no make rust-deny step"
+    );
+    assert_eq!(
+        runner_problems(&workflow),
+        ["the rust job does not run cargo-deny (make rust-deny)"]
+    );
+}
+
 /// Go: `TestCIStructureRules`, the negative control of the two checks above.
 #[test]
 fn ci_structure_rules() {
@@ -94,7 +216,7 @@ fn ci_structure_rules() {
   pre-commit-all:
     steps:
       - env:
-          SKIP: cargo-test,cargo-clippy,unknown-hook
+          SKIP: cargo-test,cargo-machete,unknown-hook
   rust:
     steps: []
   test:
@@ -109,7 +231,7 @@ fn ci_structure_rules() {
         "hooks.yaml",
         &parse(
             "hooks.yaml",
-            "repos:\n  - repo: local\n    hooks:\n      - id: cargo-test\n      - id: cargo-clippy\n",
+            "repos:\n  - repo: local\n    hooks:\n      - id: cargo-test\n      - id: cargo-machete\n",
         ),
     );
 
@@ -119,13 +241,13 @@ fn ci_structure_rules() {
         ["ci-result does not need the rust job"]
     );
 
-    // cargo-test is run by rust, which ci-result does not need; cargo-clippy is run by no
+    // cargo-test is run by rust, which ci-result does not need; cargo-machete is run by no
     // dedicated job; unknown-hook is not a hook at all.
     assert_eq!(
         strings(&GATES.skip_problems(&jobs, &hooks)),
         [
             "pre-commit-all skips cargo-test, run by the rust job, which ci-result does not need",
-            "pre-commit-all skips cargo-clippy, which no dedicated job is recorded to run",
+            "pre-commit-all skips cargo-machete, which no dedicated job is recorded to run",
             "pre-commit-all skips unknown-hook, which is no hook",
         ]
     );
@@ -149,18 +271,28 @@ fn ci_structure_rules() {
         ["the CI workflow has no ci-result job"]
     );
 }
+/// The aggregator's jq call, which its filter follows.
+const AGGREGATOR_JQ: &str = "jq -r --arg event \"${EVENT}\" '";
+
 /// The ci-result step's jq filter, read from ci.yaml: the text between `jq -r --arg event
-/// "${EVENT}" '` and the closing quote.
+/// "${EVENT}" '` and the closing quote, in the one `run` step that calls it.
 fn aggregator_filter(workflow: &Value) -> String {
     let steps = workflow["jobs"]["ci-result"]["steps"]
         .as_array()
         .unwrap_or_else(|| panic!("ci-result has no steps"));
-    let script = steps
+    let scripts: Vec<&str> = steps
         .iter()
-        .find_map(|step| step["run"].as_str())
-        .unwrap_or_else(|| panic!("ci-result has no run step"));
+        .filter_map(|step| step["run"].as_str())
+        .filter(|script| script.contains(AGGREGATOR_JQ))
+        .collect();
+    let [script] = scripts.as_slice() else {
+        panic!(
+            "ci-result has {} run steps with the aggregator's jq filter, want one",
+            scripts.len()
+        );
+    };
     let start = script
-        .find("jq -r --arg event \"${EVENT}\" '")
+        .find(AGGREGATOR_JQ)
         .unwrap_or_else(|| panic!("the ci-result step runs no jq filter"));
     let rest = &script[start..];
     let open = rest
@@ -260,12 +392,12 @@ fn the_aggregator_decides_as_documented() {
     }
 }
 
-/// Every `require-ci-green` step of the release names a workflow that exists here and a job in it,
-/// the action's defaults (.github/workflows/ci.yaml, ci-result) included: a gate on a workflow or
-/// job that does not exist would wait for a run that never comes.
-#[test]
-fn every_release_ci_gate_names_a_real_job() {
-    let release = read_yaml(RELEASE_WORKFLOW);
+/// What is wrong with the `require-ci-green` steps of `release`: each must name a workflow that
+/// exists here and a job in it, the action's defaults (.github/workflows/ci.yaml, ci-result)
+/// included, and that pair must be ci.yaml's ci-result, the one check that stands for every gate;
+/// and there must be at least one.
+fn release_gate_problems(release: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
     let mut gates = 0;
     for (_, job) in release["jobs"]
         .as_object()
@@ -280,13 +412,95 @@ fn every_release_ci_gate_names_a_real_job() {
             }
             gates += 1;
             let workflow = step["with"]["workflow"].as_str().unwrap_or(CI_WORKFLOW);
-            let name = step["with"]["job"].as_str().unwrap_or("ci-result");
-            let jobs = yaml::jobs(&read_yaml(workflow));
-            assert!(
-                jobs.contains_key(name),
-                "release.yaml requires {workflow}'s {name} job, which does not exist"
-            );
+            let name = step["with"]["job"].as_str().unwrap_or(GATES.result_job);
+            if workflow != CI_WORKFLOW || name != GATES.result_job {
+                problems.push(format!(
+                    "release.yaml requires {workflow}'s {name} job, want {CI_WORKFLOW}'s {}",
+                    GATES.result_job
+                ));
+                continue;
+            }
+            if !yaml::jobs(&read_yaml(workflow)).contains_key(name) {
+                problems.push(format!(
+                    "release.yaml requires {workflow}'s {name} job, which does not exist"
+                ));
+            }
         }
     }
-    assert!(gates > 0, "release.yaml has no require-ci-green step");
+    if gates == 0 {
+        problems.push("release.yaml has no require-ci-green step".to_owned());
+    }
+    problems
+}
+
+/// Every `require-ci-green` step of the release waits for ci.yaml's ci-result: a gate on a
+/// workflow or job that does not exist would wait for a run that never comes, and one on another
+/// job would release a commit whose other gates failed.
+#[test]
+fn every_release_ci_gate_is_ci_result() {
+    let problems = release_gate_problems(&read_yaml(RELEASE_WORKFLOW));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// The negative control, on copies of the real release.yaml: a gate on ci.yaml's rust job, and one
+/// on a workflow that does not exist.
+#[test]
+fn a_release_gate_on_another_job_is_refused() {
+    for (input, value, want) in [
+        (
+            "job",
+            "rust",
+            "release.yaml requires .github/workflows/ci.yaml's rust job, want \
+             .github/workflows/ci.yaml's ci-result",
+        ),
+        (
+            "workflow",
+            ".github/workflows/gone.yaml",
+            "release.yaml requires .github/workflows/gone.yaml's ci-result job, want \
+             .github/workflows/ci.yaml's ci-result",
+        ),
+    ] {
+        let mut release = read_yaml(RELEASE_WORKFLOW);
+        let mut edited = 0;
+        for (_, job) in release["jobs"]
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("release.yaml has no jobs"))
+        {
+            for step in job["steps"].as_array_mut().into_iter().flatten() {
+                if step["uses"]
+                    .as_str()
+                    .is_some_and(|uses| uses.contains("/require-ci-green@"))
+                {
+                    let with = step["with"]
+                        .as_object_mut()
+                        .unwrap_or_else(|| panic!("a require-ci-green step has no with"));
+                    with.insert(input.to_owned(), Value::String(value.to_owned()));
+                    edited += 1;
+                }
+            }
+        }
+        assert!(edited > 0, "release.yaml has no require-ci-green step");
+        let problems = release_gate_problems(&release);
+        assert_eq!(problems.len(), edited, "{input}: {problems:?}");
+        assert!(
+            problems.iter().all(|problem| problem == want),
+            "{problems:?}"
+        );
+    }
+}
+
+/// A diagnostic `run` step before the aggregator's does not hide its filter.
+#[test]
+fn the_aggregator_filter_is_found_after_another_run_step() {
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let want = aggregator_filter(&workflow);
+    let diagnostic = parse(
+        "step.yaml",
+        "name: Show the needs\nrun: echo \"${NEEDS}\"\n",
+    );
+    workflow["jobs"]["ci-result"]["steps"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("ci-result has no steps"))
+        .insert(0, diagnostic);
+    assert_eq!(aggregator_filter(&workflow), want);
 }

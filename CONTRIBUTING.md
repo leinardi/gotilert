@@ -13,6 +13,8 @@
 - [ShellCheck](https://github.com/koalaman/shellcheck) on PATH, at the release CI's
   `setup-shellcheck` steps pin (`.github/workflows/ci.yaml`): droast's required ShellCheck bridge
   runs it.
+- [jq](https://jqlang.org/) on PATH: `meta/tests/ci_gates.rs` runs the `ci-result` aggregator's
+  own jq filter, so `make verify` fails without it.
 
 ## Building and testing
 
