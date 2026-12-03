@@ -112,7 +112,16 @@ clock.workspace = true
 # The HTTP/1 server (`http`: header-read and write-stall timeouts, the tracked drain), the
 # `process_*` collector and prometheus-client (`process-metrics`), and the build stamps
 # (rust-common). prometheus-client is taken through `service_kit::prometheus_client`.
-service-kit = { workspace = true, features = ["http", "process-metrics"] }
+service-kit = { workspace = true, features = ["http", "process-metrics", "runtime"] }
+# The command line: `--config` and `--healthcheck`. No color: help and errors are plain text.
+clap = { version = "4.6.7", default-features = false, features = [
+    "std",
+    "derive",
+    "help",
+    "usage",
+    "error-context",
+    "suggestions",
+] }
 # The routes; `matched-path` gives the bounded `path` label.
 axum = { version = "0.8.9", default-features = false, features = ["matched-path"] }
 # The listener's IPV6_V6ONLY: the wildcard bind is dual-stack whatever the sysctl says.
@@ -125,12 +134,14 @@ libc = { version = "0.2.191", default-features = false }
 tracing-setup = { workspace = true, features = ["testing"] }
 # The secret files of the configuration tests.
 tempfile = "3.27.0"
-# The paused clock (start_paused) and the fakes' sockets.
+# The paused clock (start_paused) and the fakes' sockets; the multi-thread runtime for the
+# black-box tests, whose fake keeps serving while a test waits on the binary.
 tokio = { version = "1.54.1", default-features = false, features = [
     "io-util",
     "macros",
     "net",
     "rt",
+    "rt-multi-thread",
     "sync",
     "test-util",
     "time",

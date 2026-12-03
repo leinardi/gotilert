@@ -139,6 +139,15 @@ cutover.
   1.x served the Prometheus text format: the sample names are unchanged, but a counter's `# TYPE`
   and `# HELP` name the family without `_total`. `gotilert_build_info` and the `process_*`
   families are new: 1.x's registry held neither, nor any `go_*` family.
+- **Exit codes**: 1.x exited 0 without starting when no `--config.file` was given, and 1 for any
+  error, flags included. The port reads `/etc/gotilert/config.yaml` when `--config` is not given
+  (a missing default file is an empty configuration, which then fails validation: exit 1), exits
+  1 for a configuration or startup error and 2 for a refused command line.
+- **Shutdown**: SIGINT or SIGTERM stops accepting and drains the requests in flight for at most
+  `server.shutdown_timeout`; what is still open then is cut, logged at warn, and the exit is
+  still 0 (1.x returned the shutdown error and exited 1).
+- **`--healthcheck`** (new) probes `/healthz` on `server.listen_address`, read from the same
+  configuration and environment, for the image's `HEALTHCHECK`; only that key has to be valid.
 - **The summary** cut from a long message counts 120 characters, not 120 bytes, so it never splits
   a character.
 
@@ -149,6 +158,12 @@ The client's tests run against a fake Alertmanager written on raw TCP
 custom reason phrase, a body that stalls after the headers, or an answer that never comes. A test
 whose fake answers runs on the real clock: a paused clock jumps to the next timer whenever the
 loopback I/O is not ready yet. Only a test whose fake never answers runs paused.
+
+The black-box tests (`tests/gateway.rs`) run the built binary against the same fake, included
+with `#[path]` rather than copied, on a multi-thread runtime so the fake keeps answering while a
+test waits on the child process. They cover JSON and form messages, the token precedence, a
+retried 503, the base path, a clean and a cut shutdown, the healthcheck, and the exit codes of a
+refused configuration (1) and command line (2).
 
 ## Deferred workspace files
 

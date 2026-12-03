@@ -30,12 +30,16 @@
 
 pub mod alert;
 pub mod alertmanager;
+pub mod cli;
 pub mod config;
 pub mod forward;
 pub mod gotify;
+pub mod healthcheck;
 pub mod logger;
 pub mod metrics;
+pub mod run;
 pub mod server;
+pub mod version;
 
 #[cfg(test)]
 mod test_support;

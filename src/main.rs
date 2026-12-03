@@ -22,6 +22,34 @@
  * SOFTWARE.
  */
 
-//! The gotilert binary. Until the cutover it does nothing: the Go binary is the one shipped.
+//! The gotilert binary: runs the gateway on a runtime of its own and returns its exit code.
+//! Until the cutover the image still ships the Go binary.
 
-fn main() {}
+use std::io::Write as _;
+use std::process::ExitCode;
+
+use gotilert::run::run_with;
+use service_kit::runtime::{build_runtime, run_until_exit};
+use service_kit::signal::lazy_shutdown_signal;
+
+/// Builds the runtime by hand, rather than with `#[tokio::main]`, so its shutdown is bounded by
+/// what is left of `server.shutdown_timeout`: dropping a runtime waits for its blocking tasks,
+/// with no bound at all. The SIGINT and SIGTERM handlers are installed only once the server
+/// listens, so a signal during startup still terminates the process.
+fn main() -> ExitCode {
+    let runtime = match build_runtime(None) {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "tokio runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = run_until_exit(runtime, || {
+        run_with(
+            std::env::args_os(),
+            config_layer::process_environment(),
+            lazy_shutdown_signal(),
+        )
+    });
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
