@@ -1,0 +1,46 @@
+# VCS
+.git
+.gitignore
+.gitattributes
+
+# CI, docs, tests and agent tooling: none of it is an input of the image. The meta crate stays: it
+# is a workspace member, and cargo reads every member's manifest before it builds the one binary.
+# tests is only the root package's test targets, which cargo build does not need. The Go tree is
+# not an input either.
+cmd
+internal
+test
+go.mod
+go.sum
+.github
+.claude
+.agents
+.serena
+.fallow
+.cache
+docs
+examples
+tests
+*.md
+
+# Local artifacts: a host target directory would be copied in and then hidden by the build's
+# target cache mount
+target
+dist
+
+# Local secrets: the build copies the whole context (COPY .), so an environment file must never
+# reach it.
+.env
+**/.env
+.env.*
+**/.env.*
+
+# Editor/IDE
+.idea
+.vscode
+*.swp
+*.swo
+
+# Node/pip cache etc.
+node_modules
+__pycache__

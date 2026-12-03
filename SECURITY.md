@@ -45,7 +45,7 @@ release is still worth reporting here if the weekly scheduled scan has not caugh
   the Dockerfile use to an index digest. Each release image is scanned for `HIGH` and `CRITICAL`
   vulnerabilities before its version is tagged, and the latest release is scanned again every week,
   together with the Go dependencies. The release process is described in
-  [docs/release.md](docs/release.md).
+  [docs/internal/release.md](docs/internal/release.md).
 
 ## Verifying a release
 

@@ -9,8 +9,9 @@
   commit, not when the release runs.
 - A Rust toolchain (`cargo`): pre-commit builds the Dockerfile linter,
   [droast](https://github.com/immanuwell/dockerfile-roast), from source at its pinned rev.
-- [ShellCheck](https://github.com/koalaman/shellcheck) on PATH, at the release
-  `.github/actions/setup-shellcheck` pins: droast's required ShellCheck bridge runs it.
+- [ShellCheck](https://github.com/koalaman/shellcheck) on PATH, at the release CI's
+  `setup-shellcheck` steps pin (`.github/workflows/ci.yaml`): droast's required ShellCheck bridge
+  runs it.
 
 ## Building and testing
 
@@ -66,7 +67,7 @@ Mark breaking changes with `!` before the colon or a `BREAKING CHANGE: <descript
 The release version is derived from these types: since the last release, any `feat` makes the next
 release a minor, any `fix` a patch, and `!` or a `BREAKING CHANGE:` footer a major; `build`,
 `chore`, `ci`, `docs`, `perf`, `refactor`, `revert`, `style` and `test` bump nothing. See
-[`docs/release.md`](docs/release.md).
+[`docs/internal/release.md`](docs/internal/release.md).
 
 Pick the type by whether the change should ship, not by what kind of change it is. A performance
 improvement, a refactor or a revert that changes the shipped binary or image and that users should

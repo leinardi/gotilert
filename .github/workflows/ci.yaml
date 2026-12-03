@@ -1,7 +1,8 @@
 name: CI
 
-# The authoritative checks run on every pull request and every push to main; the reviewdog jobs only
-# annotate pull requests. ci-result is the one required check.
+# The authoritative checks run on every pull request and every push to main; the reviewdog jobs
+# only annotate pull requests. ci-result is the one check the branch ruleset requires, and the one the
+# release gates on (require-ci-green), on the push of the exact commit it releases.
 on:
   pull_request:
   push:
@@ -10,8 +11,12 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: "${{ github.workflow }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}"
-  cancel-in-progress: true
+  # A pull request's runs share one group per branch, so a newer push cancels the older run. Every
+  # other run (a push to main, a dispatch) gets a group of its own: GitHub keeps only one pending
+  # run per group, so a shared group would let a newer push replace a queued run, and a release
+  # gate needs CI to have passed on that exact commit.
+  group: "${{ github.workflow }} @ ${{ github.event_name == 'pull_request' && github.event.pull_request.head.label || github.run_id }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Every job reads the repository and nothing else, unless it says otherwise below.
 permissions:
@@ -20,8 +25,8 @@ permissions:
 jobs:
   # The authoritative lint gate: every pre-commit hook over every file, with the versions pinned in
   # .pre-commit-config.yaml. Skipped here because a dedicated job below runs the same thing:
-  # go-test-repo-mod (go-test, with -race and the required tools), audit-deps-go (go-vulncheck),
-  # cargo-test and cargo-deny (rust).
+  # cargo-test and cargo-deny (rust), and until the Go code is removed go-test-repo-mod (go-test)
+  # and audit-deps-go (go-vulncheck).
   pre-commit-all:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -33,9 +38,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # For the cargo-fmt, cargo-clippy, cargo-doc and cargo-machete hooks. rust-toolchain.toml
-      # names the release, the components and the targets.
+      # For the cargo-fmt, cargo-clippy and cargo-machete hooks and the language: system hooks that
+      # run cargo. rust-toolchain.toml names the release, the components and the targets.
       - name: Set up Rust
         run: rustup toolchain install --no-self-update
 
@@ -47,52 +54,60 @@ jobs:
           shared-key: ci
           save-if: false
 
+      # For the golangci-lint hooks, until the Go code is removed.
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
 
+      # The id gives the resolved Python version, which is part of the cache key.
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.x"
 
       - name: Install pre-commit
         run: pip install --no-cache-dir pre-commit==4.6.2
 
-      # droast's ShellCheck bridge runs the shellcheck on PATH: the pinned one, not the runner's.
+      # droast's ShellCheck bridge and actionlint run the shellcheck on PATH: the pinned one, not
+      # the runner's. The version is the shellcheck-py rev's in .pre-commit-config.yaml
+      # (meta/tests/toolchain.rs); the action's default sha256 is that release's.
       - name: Set up ShellCheck
-        uses: ./.github/actions/setup-shellcheck
+        uses: leinardi/gh-composite-actions/setup-shellcheck@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+        with:
+          version: v0.11.0
 
-      # Restore only: pre-commit-warmup.yaml saves the entry on main under the same key.
+      # Restore only: pre-commit-warmup.yaml saves the entry on main under the same key, with the
+      # same python_version and pre-commit version as above. The hook environments are bound to the
+      # interpreter that built them, so the resolved Python version is part of the key.
       - name: Restore the pre-commit cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/pre-commit
-          key: pre-commit|${{ runner.os }}|${{ hashFiles('.pre-commit-config.yaml') }}
+          key: pre-commit|${{ runner.os }}|${{ steps.python.outputs.python-version }}|${{ hashFiles('.pre-commit-config.yaml') }}
 
       - name: Run every pre-commit hook on every file
         env:
-          SKIP: go-test-repo-mod,audit-deps-go,cargo-test,cargo-deny
+          SKIP: cargo-test,cargo-deny,go-test-repo-mod,audit-deps-go
         run: pre-commit run --all-files --show-diff-on-failure
 
       # pre-commit fails a hook that modifies a tracked file, which covers the auto-fixing hooks
-      # (markdownlint fix, prettier, dclint fix, golangci-lint fmt); this also fails on a file a
-      # hook creates, which its diff check does not see, so no fix can pass silently.
+      # (markdownlint fix, prettier, dclint fix); this also fails on a file a hook creates, which its
+      # diff check does not see, so no fix can pass silently.
       - name: Fail if a hook modified a file
         run: |
           git diff --exit-code
           test -z "$(git status --porcelain)"
 
+  # Reports inline PR review comments over a diff range; a push or a manual dispatch has neither a
+  # pull request to comment on nor a base ref to diff against. Annotation only: pre-commit-all is
+  # the gate, so none of these jobs is needed by ci-result.
   actionlint:
-    # Reports inline PR review comments over a diff range; a push or a manual dispatch has
-    # neither a pull request to comment on nor a base ref to diff against. Annotation only:
-    # pre-commit-all is the gate, so ci-result does not need this job.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    # reviewdog posts its findings as a pull request review (-reporter=github-pr-review in every
-    # action this workflow uses, at the pinned commit), which needs pull-requests: write. It
-    # creates no check runs, so checks: write is not needed.
+    timeout-minutes: 15
+    # reviewdog posts its findings as a pull request review, which needs pull-requests: write.
     permissions:
       contents: read
       pull-requests: write
@@ -102,23 +117,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Run actionlint via pre-commit + reviewdog
-        uses: leinardi/gha-pre-commit-reviewdog-actions/actionlint@007919a45a04b0c52dfbb46732019dc4831fc03c # v1.0.3
+        uses: leinardi/gha-pre-commit-reviewdog-actions/actionlint@77e6e852b85ad28aa05bba731fa11be3305a5dac # v2.0.0
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   pre-commit-hooks:
-    # Reports inline PR review comments over a diff range; a push or a manual dispatch has
-    # neither a pull request to comment on nor a base ref to diff against. Annotation only:
-    # pre-commit-all is the gate, so ci-result does not need this job.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    # reviewdog posts its findings as a pull request review (-reporter=github-pr-review in every
-    # action this workflow uses, at the pinned commit), which needs pull-requests: write. It
-    # creates no check runs, so checks: write is not needed.
+    timeout-minutes: 15
+    # reviewdog posts its findings as a pull request review, which needs pull-requests: write.
     permissions:
       contents: read
       pull-requests: write
@@ -128,13 +140,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # droast's ShellCheck bridge runs the shellcheck on PATH: the pinned one, not the runner's.
       - name: Set up ShellCheck
-        uses: ./.github/actions/setup-shellcheck
+        uses: leinardi/gh-composite-actions/setup-shellcheck@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+        with:
+          version: v0.11.0
 
       - name: Run pre-commit hooks + reviewdog diff
-        uses: leinardi/gha-pre-commit-reviewdog-actions/pre-commit-hooks@007919a45a04b0c52dfbb46732019dc4831fc03c # v1.0.3
+        uses: leinardi/gha-pre-commit-reviewdog-actions/pre-commit-hooks@77e6e852b85ad28aa05bba731fa11be3305a5dac # v2.0.0
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
@@ -154,14 +169,10 @@ jobs:
             golangci-lint-full
 
   markdownlint:
-    # Reports inline PR review comments over a diff range; a push or a manual dispatch has
-    # neither a pull request to comment on nor a base ref to diff against. Annotation only:
-    # pre-commit-all is the gate, so ci-result does not need this job.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    # reviewdog posts its findings as a pull request review (-reporter=github-pr-review in every
-    # action this workflow uses, at the pinned commit), which needs pull-requests: write. It
-    # creates no check runs, so checks: write is not needed.
+    timeout-minutes: 15
+    # reviewdog posts its findings as a pull request review, which needs pull-requests: write.
     permissions:
       contents: read
       pull-requests: write
@@ -171,23 +182,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Run markdownlint-cli2 via pre-commit + reviewdog
-        uses: leinardi/gha-pre-commit-reviewdog-actions/markdownlint-cli2@007919a45a04b0c52dfbb46732019dc4831fc03c # v1.0.3
+        uses: leinardi/gha-pre-commit-reviewdog-actions/markdownlint-cli2@77e6e852b85ad28aa05bba731fa11be3305a5dac # v2.0.0
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   shellcheck:
-    # Reports inline PR review comments over a diff range; a push or a manual dispatch has
-    # neither a pull request to comment on nor a base ref to diff against. Annotation only:
-    # pre-commit-all is the gate, so ci-result does not need this job.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    # reviewdog posts its findings as a pull request review (-reporter=github-pr-review in every
-    # action this workflow uses, at the pinned commit), which needs pull-requests: write. It
-    # creates no check runs, so checks: write is not needed.
+    timeout-minutes: 15
+    # reviewdog posts its findings as a pull request review, which needs pull-requests: write.
     permissions:
       contents: read
       pull-requests: write
@@ -197,23 +205,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Run shellcheck via pre-commit + reviewdog
-        uses: leinardi/gha-pre-commit-reviewdog-actions/shellcheck@007919a45a04b0c52dfbb46732019dc4831fc03c # v1.0.3
+        uses: leinardi/gha-pre-commit-reviewdog-actions/shellcheck@77e6e852b85ad28aa05bba731fa11be3305a5dac # v2.0.0
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   yamllint:
-    # Reports inline PR review comments over a diff range; a push or a manual dispatch has
-    # neither a pull request to comment on nor a base ref to diff against. Annotation only:
-    # pre-commit-all is the gate, so ci-result does not need this job.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    # reviewdog posts its findings as a pull request review (-reporter=github-pr-review in every
-    # action this workflow uses, at the pinned commit), which needs pull-requests: write. It
-    # creates no check runs, so checks: write is not needed.
+    timeout-minutes: 15
+    # reviewdog posts its findings as a pull request review, which needs pull-requests: write.
     permissions:
       contents: read
       pull-requests: write
@@ -223,9 +228,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Run yamllint via pre-commit + reviewdog
-        uses: leinardi/gha-pre-commit-reviewdog-actions/yamllint@007919a45a04b0c52dfbb46732019dc4831fc03c # v1.0.3
+        uses: leinardi/gha-pre-commit-reviewdog-actions/yamllint@77e6e852b85ad28aa05bba731fa11be3305a5dac # v2.0.0
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
@@ -242,83 +248,26 @@ jobs:
     # merging would need one added here first.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Validate the commit messages
-        uses: leinardi/gha-pre-commit-reviewdog-actions/conventional-commits@007919a45a04b0c52dfbb46732019dc4831fc03c # v1.0.3
+        uses: leinardi/gha-pre-commit-reviewdog-actions/conventional-commits@77e6e852b85ad28aa05bba731fa11be3305a5dac # v2.0.0
         with:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
 
-  # The release workflow's scripts, tested with a stub gh: no network, no token.
-  release-scripts:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Test binary-attestation-status.sh
-        run: bash .github/scripts/binary-attestation-status.test.sh
-
-  # setup-go's built-in cache (keyed on go.sum) is enough at this size. ./... includes the
-  # meta-tests under test/; GOTILERT_REQUIRE_TOOLS=1 turns a missing droast or shellcheck from a
-  # skip into a failure (test/internal/toolgate).
-  go-test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
-      # The label meta-test drives the droast release binary, the hook's rev.
-      - name: Set up droast
-        uses: ./.github/actions/setup-droast
-
-      # droast's ShellCheck bridge runs the shellcheck on PATH: the pinned one, not the runner's.
-      - name: Set up ShellCheck
-        uses: ./.github/actions/setup-shellcheck
-
-      - name: Run unit tests with the race detector
-        env:
-          GOTILERT_REQUIRE_TOOLS: "1"
-        run: go test -race ./...
-
-  # The source-aware govulncheck scan (make audit-deps-go). It needs Go and the network, so it
-  # does not fit the reviewdog pre-commit-hooks job above, which runs an explicit hook allowlist.
-  # The .mk snippets are committed, so the make bootstrap only reads them here.
-  go-vulncheck:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
-      - name: Scan dependencies for known vulnerabilities
-        run: make audit-deps-go
-
-  # The Rust port, beside the Go code until the cutover: the boundary check first, then formatting,
-  # clippy, the tests (the meta crate's included), the docs and cargo-deny.
+  # The Rust workspace: the same workspace-wide commands as make verify-rust and the pre-commit hooks,
+  # plus cargo-deny (advisories, licences, bans and sources; the advisory database needs the
+  # network), at the release the release's audit runs. The toolchain matches rust-toolchain.toml.
+  # The tests include the meta crate's. The cache is saved only on main, the one ref whose caches
+  # every pull request can restore, under shared-key ci, which pre-commit-all restores too.
   rust:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -355,6 +304,7 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
+      # --all-features: the harness code behind testenv's integration feature is linted too.
       - name: Lint with clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
@@ -368,23 +318,200 @@ jobs:
         uses: leinardi/gh-composite-actions/setup-cargo-deny@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
 
       # The root is a package as well as the workspace, so rust.mk passes --workspace: without it
-      # cargo-deny would check the gateway's graph only, not the meta crate's.
+      # cargo-deny would check the gateway's graph only, not the meta and testenv crates.
       - name: Check dependencies with cargo-deny
         run: make rust-deny
 
-  # The one required check that stands for the rest: GitHub counts a skipped required job as
-  # passing, so this job runs always and decides. On a pull request every needed job must succeed;
-  # on a push or a dispatch conventional-commits, which only runs on pull requests, is skipped and
-  # the others must succeed. The reviewdog jobs only annotate and are not needed.
+  # setup-go's built-in cache (keyed on go.sum) is enough at this size. ./... includes the Go
+  # meta-tests still under test/ (docs, licence headers, suppressions); the Go tree goes at the
+  # cutover.
+  go-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run unit tests with the race detector
+        run: go test -race ./...
+
+  # The source-aware govulncheck scan (make audit-deps-go). It needs Go and the network, so it
+  # does not fit the reviewdog pre-commit-hooks job above, which runs an explicit hook allowlist.
+  # The .mk snippets are committed, so the make bootstrap only reads them here.
+  go-vulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Scan dependencies for known vulnerabilities
+        run: make audit-deps-go
+
+  # The release's packaging path, on every pull request and every push to main: the static release
+  # binaries built with the release's own make target (rust-release-binaries), then the image's
+  # prebuilt target, which COPYs those binaries, for both shipped platforms. linux/amd64 runs the
+  # full image suite natively; linux/arm64 runs the reduced suite under QEMU (the binary's ELF machine and
+  # static linking, its mode and owner, the image config, the container starting, logging its
+  # stamps and serving them on /metrics). Both check that the image binary is byte for byte the dist/ binary built here. The
+  # release builds the same target from the same make target on the same base tag, and runs only
+  # the short smoke tier of the same script (docs/internal/release.md, "What CI proves").
+  #
+  # Never skipped on a push or a dispatch: release.yaml gates on ci-result of the exact commit it
+  # releases, and only this job on that commit proves its packaging. The prebuilt target never
+  # touches dhi.io/rust, but its base, dhi.io/static, needs a dhi.io login. A pull request from a
+  # fork gets no secret: there the job says so in a notice and checks nothing, and the push to main
+  # after the merge runs it in full. Anywhere else a missing secret fails the job.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HAS_DHI_TOKEN: ${{ secrets.DHI_TOKEN != '' }}
+      # What dtolnay/rust-toolchain exported to every later step of the job.
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Every external image pinned and every download verified, before minutes of building: the
+      # dhi.io bases by an explicit tag (dhi.io rebuilds them too often to follow by digest),
+      # anything else by digest. The release runs the same check.
+      - name: Check the Dockerfile pins
+        uses: leinardi/gh-composite-actions/check-pinned-bases@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+        with:
+          dockerfiles: deployments/docker/Dockerfile
+          tag-only-images: dhi.io
+
+      - name: Check for the dhi.io credential
+        id: dhi
+        env:
+          EVENT: ${{ github.event_name }}
+          FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          set -euo pipefail
+          if [[ ${HAS_DHI_TOKEN} == true ]]; then
+            echo "available=true" >>"${GITHUB_OUTPUT}"
+          elif [[ ${EVENT} == pull_request && ${FORK} == true ]]; then
+            echo "::notice::A pull request from a fork gets no DHI_TOKEN, and the image's base (dhi.io/static) cannot be pulled without one: the packaging path is not tested here. The push to main after the merge tests it, and the release gates on that run."
+            echo "available=false" >>"${GITHUB_OUTPUT}"
+          else
+            echo "::error::DHI_TOKEN is not available to this ${EVENT} run, so the image's base (dhi.io/static) cannot be pulled. Add it as an Actions secret (and a Dependabot secret) - docs/internal/release.md."
+            exit 1
+          fi
+
+      - name: Log in to Docker Hardened Images (dhi.io)
+        if: steps.dhi.outputs.available == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: dhi.io
+          username: leinardi
+          password: ${{ secrets.DHI_TOKEN }}
+
+      - name: Set up Rust
+        if: steps.dhi.outputs.available == 'true'
+        run: rustup toolchain install --no-self-update
+
+      # Its own key: the musl targets and the remapped paths build other units than the rust job.
+      - name: Cache the Rust build
+        if: steps.dhi.outputs.available == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
+          key: static
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The versions the Makefile pins and the Dockerfile's build stage copies
+      # (meta/tests/toolchain.rs), as the release.
+      - name: Set up cargo-zigbuild
+        if: steps.dhi.outputs.available == 'true'
+        uses: leinardi/gh-composite-actions/setup-zigbuild@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+        with:
+          zig-version: 0.17.0
+          cargo-zigbuild-version: 0.24.0
+
+      # The release's stamps, in the release's format: a version, the commit's first seven
+      # characters and its commit date.
+      - name: Read the stamps
+        id: stamp
+        if: steps.dhi.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          {
+            echo "version=v0.0.0-ci"
+            echo "commit=$(git rev-parse HEAD | cut -c1-7)"
+            echo "date=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)"
+          } >>"${GITHUB_OUTPUT}"
+
+      - name: Build the static release binaries
+        if: steps.dhi.outputs.available == 'true'
+        env:
+          GIT_VERSION: ${{ steps.stamp.outputs.version }}
+          GIT_COMMIT: ${{ steps.stamp.outputs.commit }}
+          BUILD_DATE: ${{ steps.stamp.outputs.date }}
+        run: make rust-release-binaries GIT_VERSION="${GIT_VERSION}" GIT_COMMIT="${GIT_COMMIT}" BUILD_DATE="${BUILD_DATE}"
+
+      # The arm64 image runs on the amd64 runner through binfmt emulation. The registered emulator
+      # image is pinned by index digest, because the action's default is the moving `latest` tag.
+      - name: Set up QEMU
+        if: steps.dhi.outputs.available == 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: tonistiigi/binfmt:latest@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+
+      # No layer cache: the prebuilt target is the base plus one COPY.
+      - name: Build and test the linux/amd64 image (full suite)
+        if: steps.dhi.outputs.available == 'true'
+        env:
+          GIT_VERSION: ${{ steps.stamp.outputs.version }}
+          GIT_COMMIT: ${{ steps.stamp.outputs.commit }}
+          BUILD_DATE: ${{ steps.stamp.outputs.date }}
+        run: |
+          set -euo pipefail
+          stamps=(GIT_VERSION="${GIT_VERSION}" GIT_COMMIT="${GIT_COMMIT}" BUILD_DATE="${BUILD_DATE}")
+          make image-build-test "${stamps[@]}" IMAGE_PLATFORM=linux/amd64 IMAGE_TEST_TIER=full
+
+      - name: Build and test the linux/arm64 image (reduced suite, QEMU)
+        if: steps.dhi.outputs.available == 'true'
+        env:
+          GIT_VERSION: ${{ steps.stamp.outputs.version }}
+          GIT_COMMIT: ${{ steps.stamp.outputs.commit }}
+          BUILD_DATE: ${{ steps.stamp.outputs.date }}
+        run: |
+          set -euo pipefail
+          stamps=(GIT_VERSION="${GIT_VERSION}" GIT_COMMIT="${GIT_COMMIT}" BUILD_DATE="${BUILD_DATE}")
+          make image-build-test "${stamps[@]}" IMAGE_PLATFORM=linux/arm64 IMAGE_TEST_TIER=reduced
+
+  # The one check that stands for the rest, for the branch ruleset to require and for release.yaml
+  # to gate on: GitHub counts a skipped required job as passing, so this job runs always and decides. On a pull request every needed job must succeed; on a push
+  # or a dispatch the pull-request-only conventional-commits job is skipped and the others must
+  # succeed. The reviewdog jobs only annotate pull requests and are not needed: pre-commit-all is
+  # the gate they annotate for.
   ci-result:
     if: always()
     needs:
       - pre-commit-all
       - conventional-commits
-      - release-scripts
       - go-test
       - go-vulncheck
       - rust
+      - image
     runs-on: ubuntu-latest
     timeout-minutes: 5
 

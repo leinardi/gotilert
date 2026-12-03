@@ -178,3 +178,11 @@ starts with `workspace_lints` (every member opts into `[workspace.lints]`), `rus
 (one rust-common tag) and `rust_common_boundary` (one package per crate crossing rust-common's
 API, with two negative controls: a second prometheus-client, and one declared beside service-kit's
 re-export).
+
+The release tooling moved over before the cutover (one pull request, so nothing ships early): the
+Dockerfile packages the musl binaries from `dist/`, the release, scan and warmup workflows are
+swarm-scheduler-exporter's, and CI gained the `image` job. With them came `toolchain`,
+`dockerfiles`, `vacuous_flags` and `ci_gates` (the last adds a check that the `ci-result`
+aggregator's jq filter decides as its comment says), replacing `test/toolchain` and
+`test/dockerfiles`. The Go jobs (`go-test`, `go-vulncheck`, the golangci hooks) stay in
+`ci.yaml` and `ci-result` until the Go tree goes.

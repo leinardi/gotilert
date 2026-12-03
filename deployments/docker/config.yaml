@@ -1,0 +1,15 @@
+# The configuration scripts/image-test.sh starts the image with, mounted at the default path,
+# /etc/gotilert/config.yaml. Alertmanager is unreachable on purpose: the gateway serves, /readyz
+# answers 503 and a message is answered 502, so nothing outside the container is needed.
+server:
+  listen_address: ":8008"
+  shutdown_timeout: 5s
+alertmanager:
+  url: http://127.0.0.1:9
+  timeout: 2s
+defaults:
+  ttl: 5m
+  severity_from_priority:
+    - { priority: 0, severity: info }
+apps:
+  - { name: image-test, token: image-test-token }

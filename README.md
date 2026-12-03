@@ -194,4 +194,4 @@ Tip: set `defaults.labels.environment` (e.g. `prod`) so alert grouping never mix
 
 PRs and issues are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities
 privately, as described in [SECURITY.md](SECURITY.md). How a release is cut, and how to verify one,
-is in [docs/release.md](docs/release.md).
+is in [docs/internal/release.md](docs/internal/release.md).

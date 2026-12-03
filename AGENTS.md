@@ -12,6 +12,10 @@ the field-to-label and extras-to-annotation mapping.
 ## Common commands
 
 ```bash
+make verify-rust   # the Rust port: build, tests, clippy, rustfmt, rustdoc
+make rust-deny     # cargo-deny over the workspace (network)
+make rust-release-dist  # the static musl release binaries and checksums into dist/ (pinned zig)
+make image-build-test   # build the prebuilt images from dist/, then run scripts/image-test.sh
 make go-build      # CGO_ENABLED=0 build into ./dist/
 make go-test       # go test -race ./... (the meta-tests under test/ included)
 make go-vet
@@ -34,10 +38,9 @@ go test ./internal/server -run TestAuthTokenPrecedence -v
 
 `make check` lints the Dockerfile with droast (Dockerfile Roast). pre-commit builds droast from
 source at its pinned rev, which needs a Rust toolchain (`cargo`) locally. Its required ShellCheck
-bridge runs the `shellcheck` on PATH, so install ShellCheck locally at the release
-`.github/actions/setup-shellcheck` pins (CI installs it with that action). The label meta-test in
-`test/dockerfiles` runs the `droast` on PATH, at the release `.github/actions/setup-droast` pins
-(the hook's rev); without it, or without `shellcheck`, the test skips locally.
+bridge runs the `shellcheck` on PATH, so install ShellCheck locally at the release CI's
+`setup-shellcheck` steps pin; `meta/tests/toolchain.rs` keeps that pin equal to the shellcheck-py
+hook's.
 
 The Makefile pulls shared snippets from `leinardi/make-common@v1` into `.mk/` on first run. To
 refresh: `make mk-common-update`. Project targets live in the local `.mk/*.mk` files listed in
@@ -56,23 +59,26 @@ refresh: `make mk-common-update`. Project targets live in the local `.mk/*.mk` f
 - `internal/config/` — the YAML config and its validation (`defaults.ttl > 0`,
   `severityFromPriority`, per-app tokens).
 - `internal/logger/`, `internal/metrics/` — slog setup; Prometheus metrics.
-- `deployments/docker/` — the Dockerfile (bases pinned by tag) and a compose example; the build
-  context is the repository root, so `.dockerignore` sits there.
-- `docs/release.md` — how a release is cut and recovered.
-- `test/` — meta-tests, all ordinary Go packages: `test/toolchain` (the Go line, the droast and
-  ShellCheck pins, the whole-tree hooks, no vacuous gate flags), `test/dockerfiles` (the image's
-  invariants and the droast label schema), `test/docs` (Markdown links), `test/licenseheaders` and
-  `test/suppressions` (drive the two `scripts/check-*.sh` hooks), and `test/internal/` (`gitenv`,
-  `toolgate`). A meta-test that needs a tool gets it through `toolgate`: a skip locally, a failure
-  with `GOTILERT_REQUIRE_TOOLS=1`, which CI's `go-test` job sets.
-- `scripts/` — the `check-*` hooks, `bootstrap-mk-common.sh` (make-common's), and
-  `hooks/gofmt-on-edit.sh` (the Claude Code edit hook in `.claude/settings.json`).
+- `src/`, `tests/` — the Rust port (the binary, its unit tests beside each module, and the
+  black-box tests in `tests/gateway.rs`); `meta/` — the Rust meta-tests (`meta/tests/`: the
+  toolchain pins, the image's invariants, vacuous gate flags, the CI aggregator and the
+  rust-common boundary); `docs/internal/rust-port.md` — the porting notes.
+- `deployments/docker/` — the Dockerfile (bases pinned by tag; it packages the release
+  binaries from `dist/`), its `Dockerfile.dockerignore`, the image-test fixture `config.yaml` and a
+  compose example; the build context is the repository root.
+- `docs/internal/release.md` — how a release is cut and recovered.
+- `test/` — the Go meta-tests left until the cutover, all ordinary Go packages: `test/docs`
+  (Markdown links), `test/licenseheaders` and `test/suppressions` (drive the two
+  `scripts/check-*.sh` hooks), and `test/internal/` (`gitenv`, `toolgate`).
+- `scripts/` — the `check-*` hooks, `image-test.sh` (the image test `make image-test` and the
+  release run), `bootstrap-mk-common.sh` (make-common's), and `hooks/{rustfmt,gofmt}-on-edit.sh`
+  (the Claude Code edit hooks in `.claude/settings.json`).
 
 ### Generated or vendored: never hand-edit
 
-- `.mk/{docker,help,go,password,pre-commit,rust}.mk` (the Makefile's `MK_COMMON_FILES`) and
-  `scripts/bootstrap-mk-common.sh`: fetched from make-common; refresh them with
-  `make mk-common-update`, and port a change upstream.
+- `.mk/{docker,help,go,image,password,pre-commit,rust,rust-release}.mk` (the Makefile's
+  `MK_COMMON_FILES`) and `scripts/bootstrap-mk-common.sh`: fetched from make-common; refresh them
+  with `make mk-common-update`, and port a change upstream.
 
 ## Invariants
 
@@ -122,17 +128,16 @@ Run before considering an edit done. `make check` applies to every row.
 | `**/*.go` | `make verify-go`, then `make check-stage` |
 | `**/*.rs`, `meta/**`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain.toml` (the Rust port) | `make verify-rust`, then `make check-stage` |
 | `Cargo.toml`, `Cargo.lock`, `deny.toml` | `make verify-rust`, `make rust-deny` (network; the cargo-deny hook runs it too) |
-| `go.mod`, `go.sum` | `make go-tidy`, `make audit-deps` (network; the commit hook runs it too), `go test ./test/toolchain/` |
-| `deployments/docker/Dockerfile`, `droast.toml`, `.dockerignore` | `go test ./test/dockerfiles/ ./test/toolchain/` (droast runs in `make check`); `make docker-build` (needs `docker login dhi.io`) |
+| `go.mod`, `go.sum` | `make go-tidy`, `make audit-deps` (network; the commit hook runs it too) |
+| `deployments/docker/**`, `droast.toml`, `scripts/image-test.sh` | `cargo test -p meta --test dockerfiles --test toolchain` (droast runs in `make check`); `make rust-release-dist image-build-test` (needs `docker login dhi.io`) |
 | `scripts/check-license-headers.sh` | `go test ./test/licenseheaders/` |
 | `scripts/check-suppressions.sh`, `.suppressions-baseline` | `go test ./test/suppressions/` |
-| `scripts/hooks/gofmt-on-edit.sh` | shellcheck (in `make check`); no test package: run it once by editing a `.go` file in Claude Code |
-| `scripts/bootstrap-mk-common.sh`, `.mk/{docker,help,go,password,pre-commit,rust}.mk` | never by hand: `make mk-common-update`, then `make help` |
-| `.mk/audit-deps.mk`, `.mk/docker-run.mk`, `.mk/verify.mk`, `Makefile` | `make help`, `make check`, `go test ./test/toolchain/` |
-| `.github/scripts/binary-attestation-status.sh` | `bash .github/scripts/binary-attestation-status.test.sh` (also the `release-scripts` CI job) |
-| `.github/workflows/**`, `.github/actions/**` | `pre-commit run actionlint --all-files`, `go test ./test/toolchain/` (pins, vacuous flags) |
-| `.pre-commit-config.yaml`, `.golangci.yaml` | `make check`, `go test ./test/toolchain/` |
-| `test/**` | `go test ./test/...`; break the guarded thing once and see the test fail |
+| `scripts/hooks/{rustfmt,gofmt}-on-edit.sh` | shellcheck (in `make check`); no test package: run it once by editing a `.rs` or `.go` file in Claude Code |
+| `scripts/bootstrap-mk-common.sh`, `.mk/{docker,help,go,image,password,pre-commit,rust,rust-release}.mk` | never by hand: `make mk-common-update`, then `make help` |
+| `.mk/audit-deps.mk`, `.mk/docker-run.mk`, `.mk/verify.mk`, `Makefile` | `make help`, `make check`, `cargo test -p meta` |
+| `.github/workflows/**` | `pre-commit run actionlint --all-files`, `cargo test -p meta` (pins, vacuous flags, the `ci-result` aggregator) |
+| `.pre-commit-config.yaml`, `.golangci.yaml` | `make check`, `cargo test -p meta` |
+| `test/**`, `meta/tests/**` | `go test ./test/...` or `cargo test -p meta`; break the guarded thing once and see the test fail |
 | `**/*.md` | `go test -count=1 ./test/docs/` (every relative link resolves); prose wraps at 100 columns (markdownlint) |
 
 ## Project skills
@@ -173,4 +178,4 @@ only when the commit is deliberately not meant to trigger a release on its own. 
 shipped `feat` or `fix` is itself a `fix`. `svu` matches `feat`/`fix` anywhere in the subject (e.g.
 `prefix:` counts as `fix:`), so avoid a word ending in `feat` or `fix` directly before a colon in
 other subjects. PRs land as merge commits, so every commit counts, not just the PR title. See
-[`docs/release.md`](docs/release.md).
+[`docs/internal/release.md`](docs/internal/release.md).
