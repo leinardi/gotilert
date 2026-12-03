@@ -31,7 +31,7 @@ MK_COMMON_VERSION     ?= v1
 MK_COMMON_DIR         := $(REPO_ROOT)/.mk
 
 # Shared snippets coming from make-common
-MK_COMMON_FILES       := docker.mk help.mk go.mk password.mk pre-commit.mk
+MK_COMMON_FILES       := docker.mk help.mk go.mk password.mk pre-commit.mk rust.mk
 
 # Repo-local snippets that are NOT in make-common
 MK_LOCAL_FILES        := docker-run.mk audit-deps.mk verify.mk
@@ -52,6 +52,20 @@ BIN_NAME     ?= gotilert
 GO_CMD       ?= ./cmd/gotilert
 GO_PKG       ?= ./...
 DIST_DIR     ?= dist
+
+# rust-pin-bump (rust.mk): the rust-common pins it moves, and the doc whose current-pin line it
+# moves with them.
+RUST_PIN_URL  := https://github.com/leinardi/rust-common
+RUST_PIN_DOCS := docs/internal/rust-port.md
+
+# Rust settings (rust.mk): the Rust port reads GOTILERT_{VERSION,COMMIT,DATE} at compile time;
+# rust-run names the gateway's binary, so a binary added to any member cannot change what it runs.
+RUST_STAMP_PREFIX := GOTILERT
+RUST_RUN_BIN      := gotilert
+
+# rust-build unstamped, as rust-test builds: the two share the gotilert crate's units instead of
+# each recompiling it after the other. rust-dist and rust-run stay stamped.
+RUST_BUILD_ENV :=
 
 # Docker build settings
 DOCKERFILE     ?= deployments/docker/Dockerfile

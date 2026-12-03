@@ -1,0 +1,33 @@
+# Applies to every workspace member: clippy reads the clippy.toml of the workspace root.
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+# Proper names the docs cite (a format, a tool); ".." keeps clippy's default list.
+doc-valid-idents = ["OpenMetrics", "ShellCheck", "Alertmanager", ".."]
+
+# allow-invalid: a path is banned before the crate that defines it becomes a dependency, so the
+# ban is already in place the moment it does.
+disallowed-methods = [
+    # No wall-clock read: the gateway reads the time through the injected Clock, so the tests can
+    # drive it with tokio's paused clock. tokio::time::Instant::now stays allowed: it follows the
+    # paused clock.
+    { path = "jiff::Timestamp::now", reason = "read the time from the injected Clock", allow-invalid = true },
+    { path = "jiff::Zoned::now", reason = "read the time from the injected Clock", allow-invalid = true },
+    { path = "std::time::SystemTime::now", reason = "read the time from the injected Clock" },
+    { path = "std::time::Instant::now", reason = "read the time from the injected Clock" },
+    # No child process: the gateway spawns nothing; a test that runs a program says why.
+    { path = "std::process::Command::new", reason = "the gateway spawns no process" },
+    { path = "tokio::process::Command::new", reason = "the gateway spawns no process", allow-invalid = true },
+    # No file write: the configuration and the secret files are read-only and nothing is stored.
+    { path = "std::fs::write", reason = "the gateway writes no file" },
+    { path = "std::fs::File::create", reason = "the gateway writes no file" },
+    { path = "std::fs::File::create_new", reason = "the gateway writes no file" },
+    { path = "std::fs::OpenOptions::open", reason = "the gateway writes no file; read with std::fs::read or File::open" },
+    { path = "std::fs::create_dir", reason = "the gateway writes no file" },
+    { path = "std::fs::create_dir_all", reason = "the gateway writes no file" },
+    { path = "std::fs::remove_file", reason = "the gateway writes no file" },
+    { path = "std::fs::remove_dir", reason = "the gateway writes no file" },
+    { path = "std::fs::remove_dir_all", reason = "the gateway writes no file" },
+    { path = "std::fs::rename", reason = "the gateway writes no file" },
+]

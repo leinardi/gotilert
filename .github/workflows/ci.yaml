@@ -20,14 +20,32 @@ permissions:
 jobs:
   # The authoritative lint gate: every pre-commit hook over every file, with the versions pinned in
   # .pre-commit-config.yaml. Skipped here because a dedicated job below runs the same thing:
-  # go-test-repo-mod (go-test, with -race and the required tools) and audit-deps-go (go-vulncheck).
+  # go-test-repo-mod (go-test, with -race and the required tools), audit-deps-go (go-vulncheck),
+  # cargo-test and cargo-deny (rust).
   pre-commit-all:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # What dtolnay/rust-toolchain exported to every later step of the job.
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # For the cargo-fmt, cargo-clippy, cargo-doc and cargo-machete hooks. rust-toolchain.toml
+      # names the release, the components and the targets.
+      - name: Set up Rust
+        run: rustup toolchain install --no-self-update
+
+      # The rust job's cache (shared-key ci), restored only: the rust job is its one writer, so two
+      # jobs never race to save the same key.
+      - name: Restore the Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
+          save-if: false
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -55,7 +73,7 @@ jobs:
 
       - name: Run every pre-commit hook on every file
         env:
-          SKIP: go-test-repo-mod,audit-deps-go
+          SKIP: go-test-repo-mod,audit-deps-go,cargo-test,cargo-deny
         run: pre-commit run --all-files --show-diff-on-failure
 
       # pre-commit fails a hook that modifies a tracked file, which covers the auto-fixing hooks
@@ -299,6 +317,61 @@ jobs:
       - name: Scan dependencies for known vulnerabilities
         run: make audit-deps-go
 
+  # The Rust port, beside the Go code until the cutover: the boundary check first, then formatting,
+  # clippy, the tests (the meta crate's included), the docs and cargo-deny.
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # What dtolnay/rust-toolchain exported to every later step of the job.
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: rustup toolchain install --no-self-update
+
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Every locked dependency fetched first, so a dependency that cannot be fetched fails here,
+      # with cargo's own error, not inside the boundary check's cargo metadata.
+      - name: Fetch the locked dependencies
+        run: cargo fetch --locked
+
+      # Before the build: two copies of a crate at rust-common's boundary fail the build with
+      # E0277/E0308, which name neither copy; this names both and the import to use.
+      - name: Check the rust-common boundary
+        run: cargo test --locked -p meta --test rust_common_boundary
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint with clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Run the tests
+        run: cargo test --workspace --locked
+
+      - name: Check Rust documentation
+        run: make rust-doc
+
+      - name: Set up cargo-deny
+        uses: leinardi/gh-composite-actions/setup-cargo-deny@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+
+      # The root is a package as well as the workspace, so rust.mk passes --workspace: without it
+      # cargo-deny would check the gateway's graph only, not the meta crate's.
+      - name: Check dependencies with cargo-deny
+        run: make rust-deny
+
   # The one required check that stands for the rest: GitHub counts a skipped required job as
   # passing, so this job runs always and decides. On a pull request every needed job must succeed;
   # on a push or a dispatch conventional-commits, which only runs on pull requests, is skipped and
@@ -311,6 +384,7 @@ jobs:
       - release-scripts
       - go-test
       - go-vulncheck
+      - rust
     runs-on: ubuntu-latest
     timeout-minutes: 5
 

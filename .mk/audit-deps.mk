@@ -50,4 +50,15 @@ audit-deps: audit-deps-go ## Scan Go dependencies for known vulnerabilities (net
 audit-deps-go: ## Run the pinned govulncheck over every Go package
 	$(GO) run $(GOVULNCHECK) -test ./...
 
+# The Rust port's dependencies against the RustSec advisory database, with cargo-deny as configured
+# in deny.toml. Kept out of audit-deps until the cutover: the release's audit job and the weekly
+# scan run audit-deps with Go alone set up, and the rust CI job and the cargo-deny hook already run
+# the full cargo-deny check on every pull request and every dependency change. Not reachability-aware: any advisory against a crate in the graph counts, which is
+# why every ignore in deny.toml carries a reason. RUST_DENY_ARGS (--workspace): the root is a
+# package as well as the workspace, and cargo-deny would otherwise check its graph alone. CARGO and
+# RUST_DENY_ARGS come from make-common's rust.mk.
+.PHONY: audit-deps-rust
+audit-deps-rust: ## Check every Rust dependency against the RustSec advisories (cargo-deny; network required)
+	$(CARGO) deny $(RUST_DENY_ARGS) check advisories
+
 endif  # MK_LOCAL_AUDIT_DEPS_INCLUDED

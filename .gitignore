@@ -29,6 +29,9 @@ venv/
 .tmp/
 tmp/
 
+# Build outputs: cargo's, and the release binaries
+/target/
+
 # --- Go build outputs ---
 /dist/
 /bin/

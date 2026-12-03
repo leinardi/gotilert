@@ -155,6 +155,8 @@ func TestHeaderCases(t *testing.T) {
 		"another copyright holder":      {map[string]string{"internal/x/x.go": mitBlock(withLine(copyrightLine, "Copyright (c) 2026 Someone Else")) + "package x\n"}, false},
 		"a copyright with no year":      {map[string]string{"internal/x/x.go": mitBlock(withLine(copyrightLine, "Copyright (c) Roberto Leinardi")) + "package x\n"}, false},
 		"another licence's notice":      {map[string]string{"internal/x/x.go": mitBlock(withLine(0, "Apache License")) + "package x\n"}, false},
+		"rust file with the header":     {map[string]string{"src/x.rs": mitBlock(notice) + "\nfn main() {}\n"}, true},
+		"rust file without a header":    {map[string]string{"src/x.rs": "fn main() {}\n"}, false},
 		"shell script with the header":  {map[string]string{"scripts/a.sh": shellHeader}, true},
 		"shell script without a header": {map[string]string{"scripts/a.sh": "#!/usr/bin/env bash\necho\n"}, false},
 		"dockerfile with the header":    {map[string]string{"deployments/docker/Dockerfile": "# syntax=docker/dockerfile:1.7\n\n" + mitHash(notice) + "FROM scratch\n"}, true},

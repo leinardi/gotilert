@@ -81,6 +81,12 @@ var allowedHits = []allowedHit{
 		),
 		why: "the first commit has no HEAD^, and then there is no previous release",
 	},
+	{
+		file: ".github/workflows/ci.yaml",
+		line: regexp.MustCompile(`^save-if: false$`),
+		why: "rust-cache's save-if, not a job's if: pre-commit-all only restores the rust job's " +
+			"cache, so the two jobs never race to save the same key",
+	},
 }
 
 // TestNoVacuousFlags scans the files that define gates: the Makefile and make fragments, the
@@ -161,6 +167,14 @@ func TestVacuousFlagsAreRecognized(t *testing.T) {
 		t.Error("an allowed release.yaml idiom is allowed in ci.yaml too")
 	}
 
+	if allowedIndex(".github/workflows/ci.yaml", "    if: false") >= 0 {
+		t.Error("a job's if: false is allowed in ci.yaml by the save-if entry")
+	}
+
+	if allowedIndex(".github/workflows/release.yaml", "save-if: false") >= 0 {
+		t.Error("the ci.yaml save-if entry is allowed in release.yaml too")
+	}
+
 	for _, line := range []string{
 		"make audit-deps || true",
 		`{ grep -E "$RELEASE_TAG_REGEX" || true; } | make audit-deps || true`,
@@ -195,7 +209,7 @@ func vacuousHits(content string) []vacuousHit {
 // allowedIndex returns the index of the allowedHits entry that covers line in file, or -1. A line
 // with a second || is never covered: the idiom must be the only fallback on it.
 func allowedIndex(file, line string) int {
-	if strings.Count(line, "||") != 1 {
+	if strings.Count(line, "||") > 1 {
 		return -1
 	}
 

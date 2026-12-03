@@ -70,7 +70,7 @@ refresh: `make mk-common-update`. Project targets live in the local `.mk/*.mk` f
 
 ### Generated or vendored: never hand-edit
 
-- `.mk/{docker,help,go,password,pre-commit}.mk` (the Makefile's `MK_COMMON_FILES`) and
+- `.mk/{docker,help,go,password,pre-commit,rust}.mk` (the Makefile's `MK_COMMON_FILES`) and
   `scripts/bootstrap-mk-common.sh`: fetched from make-common; refresh them with
   `make mk-common-update`, and port a change upstream.
 
@@ -120,12 +120,14 @@ Run before considering an edit done. `make check` applies to every row.
 | You edited | Run |
 | --- | --- |
 | `**/*.go` | `make verify-go`, then `make check-stage` |
+| `**/*.rs`, `meta/**`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain.toml` (the Rust port) | `make verify-rust`, then `make check-stage` |
+| `Cargo.toml`, `Cargo.lock`, `deny.toml` | `make verify-rust`, `make rust-deny` (network; the cargo-deny hook runs it too) |
 | `go.mod`, `go.sum` | `make go-tidy`, `make audit-deps` (network; the commit hook runs it too), `go test ./test/toolchain/` |
 | `deployments/docker/Dockerfile`, `droast.toml`, `.dockerignore` | `go test ./test/dockerfiles/ ./test/toolchain/` (droast runs in `make check`); `make docker-build` (needs `docker login dhi.io`) |
 | `scripts/check-license-headers.sh` | `go test ./test/licenseheaders/` |
 | `scripts/check-suppressions.sh`, `.suppressions-baseline` | `go test ./test/suppressions/` |
 | `scripts/hooks/gofmt-on-edit.sh` | shellcheck (in `make check`); no test package: run it once by editing a `.go` file in Claude Code |
-| `scripts/bootstrap-mk-common.sh`, `.mk/{docker,help,go,password,pre-commit}.mk` | never by hand: `make mk-common-update`, then `make help` |
+| `scripts/bootstrap-mk-common.sh`, `.mk/{docker,help,go,password,pre-commit,rust}.mk` | never by hand: `make mk-common-update`, then `make help` |
 | `.mk/audit-deps.mk`, `.mk/docker-run.mk`, `.mk/verify.mk`, `Makefile` | `make help`, `make check`, `go test ./test/toolchain/` |
 | `.github/scripts/binary-attestation-status.sh` | `bash .github/scripts/binary-attestation-status.test.sh` (also the `release-scripts` CI job) |
 | `.github/workflows/**`, `.github/actions/**` | `pre-commit run actionlint --all-files`, `go test ./test/toolchain/` (pins, vacuous flags) |
