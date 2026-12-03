@@ -29,6 +29,10 @@
 //! (docs/internal/rust-port.md); until then this crate is not built into the image.
 
 pub mod alert;
+pub mod alertmanager;
 pub mod config;
 pub mod gotify;
 pub mod logger;
+
+#[cfg(test)]
+mod test_support;

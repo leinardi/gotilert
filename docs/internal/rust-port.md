@@ -63,17 +63,17 @@ Each ported Rust test names the Go test it replaces in a doc comment (`/// Go: T
 | `gotify.TestParseMessageRequestUnsupportedContentType` | `gotify::tests::other_content_types_are_refused` | 1 |
 | `gotify.TestParseMessageRequestJSONNegativePriority` | `gotify::tests::json_refuses_a_negative_priority` | 1 |
 | `gotify.TestParseMessageRequestFormNegativePriority` | `gotify::tests::a_form_refuses_a_negative_priority` | 1 |
-| `alertmanager.TestShouldRetryContextCanceledFalse` | pending | 2 |
-| `alertmanager.TestShouldRetryContextDeadlineExceededFalse` | pending | 2 |
-| `alertmanager.TestShouldRetryTimeoutTrue` | pending | 2 |
-| `alertmanager.TestShouldRetryOpErrorTrue` | pending | 2 |
-| `alertmanager.TestShouldRetryX509UnknownAuthorityFalse` | pending | 2 |
-| `alertmanager.TestShouldRetryTLSRecordHeaderFalse` | pending | 2 |
-| `alertmanager.TestPostAlertsRetriesOn500AndEventuallySucceeds` | pending | 2 |
-| `alertmanager.TestPostAlertsRetriesAfterAttemptTimeout` | pending | 2 |
-| `alertmanager.TestPostAlertsDoesNotRetryOn400` | pending | 2 |
-| `alertmanager.TestClientBasicAuthAppliedToReadyAndPostAlerts` | pending | 2 |
-| `alertmanager.TestClientUnauthorizedReturnsStatusErrorWithBody` | pending | 2 |
+| `alertmanager.TestShouldRetryContextCanceledFalse` | `alertmanager::tests::a_dropped_forward_sends_nothing_more` | 2 |
+| `alertmanager.TestShouldRetryContextDeadlineExceededFalse` | `alertmanager::tests::an_upstream_that_always_hangs_fails_at_the_timeout` | 2 |
+| `alertmanager.TestShouldRetryTimeoutTrue` | `alertmanager::tests::a_timed_out_attempt_is_retryable` | 2 |
+| `alertmanager.TestShouldRetryOpErrorTrue` | `alertmanager::tests::a_refused_connection_is_retryable` | 2 |
+| `alertmanager.TestShouldRetryX509UnknownAuthorityFalse` | `alertmanager::tests::an_untrusted_certificate_is_not_retried` | 2 |
+| `alertmanager.TestShouldRetryTLSRecordHeaderFalse` | `alertmanager::tests::https_against_a_plain_server_is_not_retried` | 2 |
+| `alertmanager.TestPostAlertsRetriesOn500AndEventuallySucceeds` | `alertmanager::tests::a_500_is_retried_until_it_succeeds` | 2 |
+| `alertmanager.TestPostAlertsRetriesAfterAttemptTimeout` | `alertmanager::tests::a_timed_out_attempt_is_retried_within_the_budget` | 2 |
+| `alertmanager.TestPostAlertsDoesNotRetryOn400` | `alertmanager::tests::a_400_is_not_retried` | 2 |
+| `alertmanager.TestClientBasicAuthAppliedToReadyAndPostAlerts` | `alertmanager::tests::basic_credentials_go_to_both_endpoints` | 2 |
+| `alertmanager.TestClientUnauthorizedReturnsStatusErrorWithBody` | `alertmanager::tests::a_401_is_a_status_failure_without_the_body` | 2 |
 | `server.TestAuthTokenPrecedenceHeaderWins` | pending | 3 |
 | `server.TestAuthTokenPrecedenceQuerySecond` | pending | 3 |
 | `server.TestAuthTokenPrecedenceBearerLast` | pending | 3 |
@@ -106,8 +106,35 @@ cutover.
   `?message=` parameter is ignored now. The first value of a repeated field counts, as in 1.x.
 - **A JSON body** is decoded strictly: `priority` must be an integer (not `"5"` or `5.0`), and a
   field name in another case is not the field.
+- **Forwarding budget**: `alertmanager.timeout` still bounds the whole forward, retries and
+  backoff included, but each attempt is now bounded by `attempt_timeout` (default
+  `min(2s, timeout)`) where 1.x gave every attempt the whole `timeout`; a retry starts only when
+  the budget left exceeds its backoff.
+- **Upstream answers** are decided on their status alone and their body is never read: a 2xx is a
+  success as soon as its headers arrive, so a stalled success body can no longer turn into a
+  timeout and a retry. 1.x kept up to 64 KiB of an error body and logged it; the port keeps the
+  code and words it with the standard reason, since an upstream may echo request headers.
+- **The ready probe** must answer exactly 200 within 2s, as in 1.x.
+- **The client** is HTTP/1 only, reads no proxy variable and follows no redirect; it trusts the
+  system's roots plus `ca_file` (new). `insecure_skip_verify` still checks the handshake
+  signatures. A TLS failure (an untrusted certificate, HTTPS against a plain server) is never
+  retried, as in 1.x. An `https` URL with no trusted certificate at all (an empty or unreadable
+  system store and no `ca_file`) refuses to start; a store that cannot be read is logged at warn.
+- **Credentials** are sent as configured: 1.x trimmed white space off the user name, the password
+  and the bearer token at send time; the port refuses white space around an inline secret and
+  trims a `*_file` secret when it reads it. A user name is sent as written.
+- **TLS on ring** has no post-quantum key exchange (rustls 0.23.48 deprecates its ring provider
+  for that reason); ring keeps aws-lc-sys, which is C, out of the static musl build.
 - **The summary** cut from a long message counts 120 characters, not 120 bytes, so it never splits
   a character.
+
+## Test doubles
+
+The client's tests run against a fake Alertmanager written on raw TCP
+(`src/test_support/fake_alertmanager.rs`) rather than an axum server: only raw bytes can send a
+custom reason phrase, a body that stalls after the headers, or an answer that never comes. A test
+whose fake answers runs on the real clock: a paused clock jumps to the next timer whenever the
+loopback I/O is not ready yet. Only a test whose fake never answers runs paused.
 
 ## Deferred workspace files
 
