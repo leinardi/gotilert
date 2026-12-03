@@ -27,3 +27,8 @@
 //!
 //! The Rust port lands beside the Go code, which keeps shipping until the cutover
 //! (docs/internal/rust-port.md); until then this crate is not built into the image.
+
+pub mod alert;
+pub mod config;
+pub mod gotify;
+pub mod logger;

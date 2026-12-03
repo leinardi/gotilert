@@ -22,8 +22,10 @@ repository = "https://github.com/leinardi/gotilert"
 # `[patch."https://github.com/leinardi/rust-common"]` table naming each crate with
 # `path = "../rust-common/crates/<name>"`.
 [workspace.dependencies]
+config-layer = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
 repo-meta = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
 testenv-core = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
+tracing-setup = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
 
 # The lint set lives here once. Every member opts in with `[lints] workspace = true` (a member does
 # not inherit it otherwise, and the meta crate asserts that each one does), and every clippy run is
@@ -69,6 +71,31 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+# YAML and environment layering and scalar typing (rust-common); the schema, the rule texts and
+# the reporting stay here.
+config-layer.workspace = true
+# The logger's subscriber (rust-common): tracing-subscriber's text or flat JSON, no ANSI, UTC
+# timestamps; the log settings are parsed here.
+tracing-setup.workspace = true
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+# Durations from the configuration and the alerts' timestamps; no tzdb or system feature.
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
+# alertmanager.url, parsed as the client will send it.
+http = "1.4.0"
+# The JSON message bodies and the alerts.
+serde = { version = "1.0.228", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+# The form message bodies.
+form_urlencoded = "1.2.2"
+thiserror = "2.0.18"
+
+[dev-dependencies]
+# Capture, the writer the unit tests log into.
+tracing-setup = { workspace = true, features = ["testing"] }
+# The secret files of the configuration tests.
+tempfile = "3.27.0"
 
 [profile.release]
 lto = true

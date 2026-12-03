@@ -25,6 +25,9 @@ allow = [
     # conjunction with it) only, among them the rust-common crates' transitive graph.
     "Apache-2.0",
     "BSD-3-Clause",
+    # unicode-ident, (MIT OR Apache-2.0) AND Unicode-3.0: through proc-macro2 under serde_derive
+    # and thiserror-impl.
+    "Unicode-3.0",
 ]
 confidence-threshold = 0.9
 

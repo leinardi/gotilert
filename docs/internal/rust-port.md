@@ -46,23 +46,23 @@ Each ported Rust test names the Go test it replaces in a doc comment (`/// Go: T
 
 | Go test | Rust test | Phase |
 | --- | --- | --- |
-| `config.TestValidateDefaultsSeverityMapRequired` | pending | 1 |
-| `config.TestValidateSetsDefaultAlertName` | pending | 1 |
-| `config.TestValidateAppsAppNameRequired` | pending | 1 |
-| `config.TestValidateAppsNormalizesSeverityMap` | pending | 1 |
-| `config.TestValidateDefaultsTTLMustBePositive` | pending | 1 |
-| `main.TestSeverityForPriorityExactMatch` | pending | 1 |
-| `main.TestSeverityForPriorityClosestLower` | pending | 1 |
-| `main.TestSeverityForPriorityBelowAllChoosesSmallestKey` | pending | 1 |
-| `gotify.TestExtrasAnnotationsExtractsWellKnownKeys` | pending | 1 |
-| `gotify.TestExtrasAnnotationsIgnoresNonStringValues` | pending | 1 |
-| `gotify.TestExtrasAnnotationsEmptyExtras` | pending | 1 |
-| `gotify.TestParseMessageRequestJSONDefaultsPriority` | pending | 1 |
-| `gotify.TestParseMessageRequestJSONMissingMessage` | pending | 1 |
-| `gotify.TestParseMessageRequestForm` | pending | 1 |
-| `gotify.TestParseMessageRequestUnsupportedContentType` | pending | 1 |
-| `gotify.TestParseMessageRequestJSONNegativePriority` | pending | 1 |
-| `gotify.TestParseMessageRequestFormNegativePriority` | pending | 1 |
+| `config.TestValidateDefaultsSeverityMapRequired` | `config::tests::validate::defaults_severity_list_is_required` | 1 |
+| `config.TestValidateSetsDefaultAlertName` | `config::tests::validate::a_blank_default_alertname_is_the_default_one` | 1 |
+| `config.TestValidateAppsAppNameRequired` | `config::tests::validate::an_app_name_is_required` | 1 |
+| `config.TestValidateAppsNormalizesSeverityMap` | `config::tests::validate::severities_are_canonicalised` | 1 |
+| `config.TestValidateDefaultsTTLMustBePositive` | `config::tests::validate::the_ttl_must_be_positive` | 1 |
+| `main.TestSeverityForPriorityExactMatch` | `alert::tests::severity_exact_match` | 1 |
+| `main.TestSeverityForPriorityClosestLower` | `alert::tests::severity_closest_lower` | 1 |
+| `main.TestSeverityForPriorityBelowAllChoosesSmallestKey` | `alert::tests::severity_below_all_is_the_lowest_entry` | 1 |
+| `gotify.TestExtrasAnnotationsExtractsWellKnownKeys` | `gotify::tests::extras_map_the_well_known_keys` | 1 |
+| `gotify.TestExtrasAnnotationsIgnoresNonStringValues` | `gotify::tests::extras_ignore_values_that_are_not_text` | 1 |
+| `gotify.TestExtrasAnnotationsEmptyExtras` | `gotify::tests::no_extras_no_annotations` | 1 |
+| `gotify.TestParseMessageRequestJSONDefaultsPriority` | `gotify::tests::json_defaults_the_priority` | 1 |
+| `gotify.TestParseMessageRequestJSONMissingMessage` | `gotify::tests::json_needs_a_message` | 1 |
+| `gotify.TestParseMessageRequestForm` | `gotify::tests::a_form_is_read` | 1 |
+| `gotify.TestParseMessageRequestUnsupportedContentType` | `gotify::tests::other_content_types_are_refused` | 1 |
+| `gotify.TestParseMessageRequestJSONNegativePriority` | `gotify::tests::json_refuses_a_negative_priority` | 1 |
+| `gotify.TestParseMessageRequestFormNegativePriority` | `gotify::tests::a_form_refuses_a_negative_priority` | 1 |
 | `alertmanager.TestShouldRetryContextCanceledFalse` | pending | 2 |
 | `alertmanager.TestShouldRetryContextDeadlineExceededFalse` | pending | 2 |
 | `alertmanager.TestShouldRetryTimeoutTrue` | pending | 2 |
@@ -79,6 +79,35 @@ Each ported Rust test names the Go test it replaces in a doc comment (`/// Go: T
 | `server.TestAuthTokenPrecedenceBearerLast` | pending | 3 |
 | `server.TestAuthUnknownTokenForbidden` | pending | 3 |
 | `server.TestRequestMetricsLabelBoundedRoutes` | pending | 3 |
+
+## Deliberate differences
+
+Behaviour that differs from 1.x on purpose; the user-facing ones go to `docs/migration.md` at the
+cutover.
+
+- **Configuration problems** name the key by its schema path and its source, never the value: a
+  key the schema does not know is reported under its known parent (`unknown key under apps[0]`),
+  without its name, since a 1.x file keys `apps` by token. A YAML parser error is reported as
+  `invalid YAML` and its location only, since serde-saphyr's message quotes a duplicate key.
+- **`severity_from_priority`** is a list of `{priority, severity}`: config-layer refuses a mapping
+  key that is not text, so 1.x's `5: warning` no longer parses (the file is refused as invalid
+  YAML). A priority listed twice is refused.
+- **`apps` and `severity_from_priority`** come from the file only: the environment overlay builds
+  maps, which would replace a YAML list. Any `GOTILERT_APPS__*` variable is refused.
+- **A required key that was written but did not decode** is reported once, for its decoding, not a
+  second time as missing.
+- **`server.listen_address`** takes an IP literal or nothing (every interface); 1.x resolved a host
+  name. Port 0 is refused.
+- **`alertmanager.url`** refuses credentials, a query and a fragment; its path is kept as the base
+  of `/api/v2/alerts` and `/-/ready`.
+- **App tokens** may not be blank or start or end with white space, and two apps may not share
+  one; `token_file` and the `*_file` keys are read trimmed.
+- **A form body** is read from the body only: 1.x's `FormValue` also read the URL query, so a
+  `?message=` parameter is ignored now. The first value of a repeated field counts, as in 1.x.
+- **A JSON body** is decoded strictly: `priority` must be an integer (not `"5"` or `5.0`), and a
+  field name in another case is not the field.
+- **The summary** cut from a long message counts 120 characters, not 120 bytes, so it never splits
+  a character.
 
 ## Deferred workspace files
 
