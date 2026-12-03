@@ -461,7 +461,8 @@ dispatch**, dry runs included: a run that references a missing environment creat
 protection rules.
 
 1. **Restrict it to `main`** with a deployment branch rule, as a server-side second line of defence
-   behind the `guard` job. Add required reviewers too if a release should wait for a human. Leave
+   behind the `guard` job: gh-leinardi-iac manages the environment and this rule (gotilert's
+   module, `environments`). Add required reviewers there too if a release should wait for a human. Leave
    the "Immutable tags" ruleset exactly as it is; the release job is written for it.
 2. **The `dhi.io` token.** The image's base, `dhi.io/static`, cannot be pulled without a login (the
    user name is `leinardi`, written in the workflows), so three places need `DHI_TOKEN`:

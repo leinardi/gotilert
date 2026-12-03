@@ -104,8 +104,8 @@ jobs:
     if: github.event_name == 'push'
     permissions:
       contents: read
-      pull-requests: read
-      actions: read
+      pull-requests: read # the called workflow checks each merged pull request's author and files
+      actions: read # it looks up CI's push run on this commit
     uses: leinardi/gh-reusable-workflows/.github/workflows/dependabot-release.yaml@2635363c6cdbba761accc2a3d4a756787d1f911d # v1.8.0
     with:
       ecosystems: docker cargo
@@ -192,7 +192,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
-      actions: read
+      actions: read # require-ci-green looks up ci.yaml's push run on this exact commit
 
     steps:
       - name: Require CI green on this commit
@@ -242,9 +242,8 @@ jobs:
       # What dtolnay/rust-toolchain exported to every later step of the job.
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: always
-    # Created on first run with no protection rules, which changes nothing by itself. Add a
-    # deployment branch rule limiting it to `main`, and required reviewers if a release should need
-    # a second pair of eyes - docs/internal/release.md.
+    # Managed in gh-leinardi-iac: only `main` may deploy to it, with no required reviewers
+    # (docs/internal/release.md).
     environment: release
     permissions:
       contents: write # push the tag, create the release, upload assets
@@ -387,6 +386,12 @@ jobs:
           printf '%s %s\n\n%s\n' "$APP_NAME" "$TAG" "$TOOLCHAINS" > "$RUNNER_TEMP/tag-message.txt"
           git tag -a "$TAG" -F "$RUNNER_TEMP/tag-message.txt"
 
+      # The build runs the dependencies' build scripts and procedural macros: drop the GHCR login
+      # release-mode needed, so the job's packages: write token is not in Docker's credential store
+      # while they run. It is logged in again after the build, before anything is pushed.
+      - name: Log out of GHCR for the build
+        run: docker logout ghcr.io
+
       # The release's own cache, under its own prefix: written only by this workflow, which runs on
       # main only, and never CI's. It speeds the build, and changes nothing in what it produces.
       - name: Cache the Rust build
@@ -470,6 +475,13 @@ jobs:
             dist/${{ env.APP_NAME }}-linux-amd64
             dist/${{ env.APP_NAME }}-linux-arm64
             dist/checksums.txt
+
+      - name: Log in to GHCR again
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       # Host network, so the builder reaches the job-local registry on localhost.
       - name: Set up Buildx

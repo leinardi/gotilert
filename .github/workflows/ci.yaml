@@ -24,8 +24,9 @@ permissions:
 
 jobs:
   # The authoritative lint gate: every pre-commit hook over every file, with the versions pinned in
-  # .pre-commit-config.yaml. Two hooks are skipped because the rust job below runs the same thing:
-  # cargo-test and cargo-deny.
+  # .pre-commit-config.yaml. The cargo hooks the rust job below runs the same way are skipped, so a
+  # cold cache does not build the workspace twice: cargo-fmt, cargo-clippy, cargo-doc, cargo-test
+  # and cargo-deny.
   pre-commit-all:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -82,7 +83,7 @@ jobs:
 
       - name: Run every pre-commit hook on every file
         env:
-          SKIP: cargo-test,cargo-deny
+          SKIP: cargo-test,cargo-deny,cargo-fmt,cargo-clippy,cargo-doc
         run: pre-commit run --all-files --show-diff-on-failure
 
       # pre-commit fails a hook that modifies a tracked file, which covers the auto-fixing hooks

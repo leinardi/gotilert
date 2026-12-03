@@ -63,8 +63,10 @@ jobs:
           image: ${{ env.IMAGE_REPO }}@${{ steps.latest.outputs.amd64 }}
           platform: linux/amd64
 
+      # Also after an amd64 finding, but only once both digests were resolved: a missing arm64 image
+      # is the resolver's error, not a scan of "<repo>@".
       - name: Scan the linux/arm64 image of the latest release
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.latest.outcome == 'success' }}
         uses: leinardi/gh-composite-actions/trivy-gate@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
         with:
           image: ${{ env.IMAGE_REPO }}@${{ steps.latest.outputs.arm64 }}
