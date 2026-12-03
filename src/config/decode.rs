@@ -70,6 +70,11 @@ pub(super) const ENV_KEYS: [&str; 16] = [
 ];
 
 /// The list keys, which the environment cannot set.
+/// The start of the rule an unknown key breaks, reported under its known parent: `--healthcheck`
+/// tells a `server` section with only such keys, whose address is still usable, from one that
+/// did not decode (null or not a mapping), which leaves none.
+pub const UNKNOWN_KEY: &str = "unknown key under";
+
 pub(super) const ENV_LIST_KEYS: [&str; 2] = ["apps", "defaults.severity_from_priority"];
 
 const ROOT_KEYS: [&str; 5] = ["server", "log", "alertmanager", "defaults", "apps"];
@@ -277,7 +282,7 @@ impl Walker<'_> {
                 let problem = Problem::new(
                     parent.clone(),
                     self.source(node),
-                    format!("unknown key under {parent}"),
+                    format!("{UNKNOWN_KEY} {parent}"),
                 );
                 self.push(problem);
             }

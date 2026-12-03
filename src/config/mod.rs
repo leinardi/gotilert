@@ -56,6 +56,7 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
+pub use decode::UNKNOWN_KEY;
 pub use effective::{Effective, effective};
 pub use listen::ListenAddress;
 pub use load::{DEFAULT_PATH, Draft, ENV_PREFIX, LoadError, load, load_from};

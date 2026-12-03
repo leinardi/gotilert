@@ -137,6 +137,20 @@ async fn the_address_is_read_tolerantly() {
         "{out}"
     );
 
+    // A mapping with only an unknown key under server leaves the default address: the probe runs
+    // (and fails, nothing listening there in the test), rather than refusing the configuration.
+    let mut config = tempfile::Builder::new()
+        .suffix(".yaml")
+        .tempfile()
+        .expect("a config file");
+    config
+        .write_all(b"server: { bogus: 1 }\n")
+        .expect("the configuration");
+    let mut out = Vec::new();
+    let _ = run_healthcheck(config.path(), true, &[], &mut out).await;
+    let out = String::from_utf8(out).expect("text");
+    assert!(!out.starts_with("healthcheck: server"), "{out}");
+
     // A server section that does not decode has no address to probe, not the default one; an
     // unknown key or a bad shutdown_timeout beside a valid address leaves that address usable.
     for (yaml, expected) in [

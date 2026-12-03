@@ -95,12 +95,12 @@ pub async fn run_healthcheck(
             return 1;
         }
     };
-    // A `server` that is not a mapping (`server: 8008`) leaves no address, and probing the
-    // default one could reach another gateway; an unknown key under a valid `server`, also
-    // reported under `server`, leaves the address it has.
+    // A `server` that did not decode (null, or not a mapping) leaves no address, and probing the
+    // default one could reach another gateway. An unknown key under `server` leaves the address
+    // it set, or the default one when it set none.
     if let Some(problem) = draft.problems.iter().find(|problem| {
         problem.key == LISTEN_ADDRESS_KEY
-            || (problem.key == SERVER_KEY && draft.listen_address.is_none())
+            || (problem.key == SERVER_KEY && !problem.rule.starts_with(crate::config::UNKNOWN_KEY))
     }) {
         let _ = writeln!(
             out,
