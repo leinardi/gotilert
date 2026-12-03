@@ -22,8 +22,10 @@ repository = "https://github.com/leinardi/gotilert"
 # `[patch."https://github.com/leinardi/rust-common"]` table naming each crate with
 # `path = "../rust-common/crates/<name>"`.
 [workspace.dependencies]
+clock = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
 config-layer = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
 repo-meta = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
+service-kit = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
 testenv-core = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
 tracing-setup = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
 
@@ -103,8 +105,20 @@ http-body-util = "0.1.5"
 bytes = "1.12.2"
 # The basic credentials' encoding.
 base64 = "0.22.1"
-tokio = { version = "1.54.1", default-features = false, features = ["time"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net", "time"] }
 thiserror = "2.0.18"
+# The injected wall clock (rust-common): the answers' dates and the alerts' times.
+clock.workspace = true
+# The HTTP/1 server (`http`: header-read and write-stall timeouts, the tracked drain), the
+# `process_*` collector and prometheus-client (`process-metrics`), and the build stamps
+# (rust-common). prometheus-client is taken through `service_kit::prometheus_client`.
+service-kit = { workspace = true, features = ["http", "process-metrics"] }
+# The routes; `matched-path` gives the bounded `path` label.
+axum = { version = "0.8.9", default-features = false, features = ["matched-path"] }
+# The listener's IPV6_V6ONLY: the wildcard bind is dual-stack whatever the sysctl says.
+socket2 = "0.6.5"
+# EAFNOSUPPORT, the error of a host without IPv6; no unsafe call.
+libc = { version = "0.2.191", default-features = false }
 
 [dev-dependencies]
 # Capture, the writer the unit tests log into.

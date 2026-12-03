@@ -31,8 +31,11 @@
 pub mod alert;
 pub mod alertmanager;
 pub mod config;
+pub mod forward;
 pub mod gotify;
 pub mod logger;
+pub mod metrics;
+pub mod server;
 
 #[cfg(test)]
 mod test_support;

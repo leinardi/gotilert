@@ -1,0 +1,17 @@
+# HELP gotilert_http_requests Total number of HTTP requests handled.
+# TYPE gotilert_http_requests counter
+gotilert_http_requests_total{method,path,status}
+# HELP gotilert_http_request_duration_seconds HTTP request duration in seconds.
+# TYPE gotilert_http_request_duration_seconds histogram
+gotilert_http_request_duration_seconds_sum{method,path,status}
+gotilert_http_request_duration_seconds_count{method,path,status}
+gotilert_http_request_duration_seconds_bucket{le,method,path,status}
+# HELP gotilert_forwarded_alerts Total number of alerts successfully forwarded to Alertmanager.
+# TYPE gotilert_forwarded_alerts counter
+gotilert_forwarded_alerts_total{app}
+# HELP gotilert_upstream_failures Total number of failures when calling upstream Alertmanager.
+# TYPE gotilert_upstream_failures counter
+gotilert_upstream_failures_total{app}
+# HELP gotilert_build_info The version, commit and build date of the running gotilert.
+# TYPE gotilert_build_info gauge
+gotilert_build_info{version,commit,date}

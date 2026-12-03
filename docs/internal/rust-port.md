@@ -74,11 +74,11 @@ Each ported Rust test names the Go test it replaces in a doc comment (`/// Go: T
 | `alertmanager.TestPostAlertsDoesNotRetryOn400` | `alertmanager::tests::a_400_is_not_retried` | 2 |
 | `alertmanager.TestClientBasicAuthAppliedToReadyAndPostAlerts` | `alertmanager::tests::basic_credentials_go_to_both_endpoints` | 2 |
 | `alertmanager.TestClientUnauthorizedReturnsStatusErrorWithBody` | `alertmanager::tests::a_401_is_a_status_failure_without_the_body` | 2 |
-| `server.TestAuthTokenPrecedenceHeaderWins` | pending | 3 |
-| `server.TestAuthTokenPrecedenceQuerySecond` | pending | 3 |
-| `server.TestAuthTokenPrecedenceBearerLast` | pending | 3 |
-| `server.TestAuthUnknownTokenForbidden` | pending | 3 |
-| `server.TestRequestMetricsLabelBoundedRoutes` | pending | 3 |
+| `server.TestAuthTokenPrecedenceHeaderWins` | `server::tests::the_gotify_key_header_wins` | 3 |
+| `server.TestAuthTokenPrecedenceQuerySecond` | `server::tests::the_query_token_comes_second` | 3 |
+| `server.TestAuthTokenPrecedenceBearerLast` | `server::tests::the_bearer_token_comes_last` | 3 |
+| `server.TestAuthUnknownTokenForbidden` | `server::tests::an_unknown_token_is_forbidden` | 3 |
+| `server.TestRequestMetricsLabelBoundedRoutes` | `server::tests::request_metrics_label_bounded_routes` | 3 |
 
 ## Deliberate differences
 
@@ -125,6 +125,20 @@ cutover.
   trims a `*_file` secret when it reads it. A user name is sent as written.
 - **TLS on ring** has no post-quantum key exchange (rustls 0.23.48 deprecates its ring provider
   for that reason); ring keeps aws-lc-sys, which is C, out of the static musl build.
+- **Error answers** take Gotify's shape, `{"error", "errorCode", "errorDescription"}`, for every
+  status the gateway sends (400, 403, 404, 405, 408, 413, 502); 1.x sent `{"error": "..."}`. A
+  405 carries `Allow`, and the probes and `/metrics` now take only `GET` and `HEAD` (1.x answered
+  any method). An unknown path is a JSON 404, not net/http's text one.
+- **The message body** is read only after the token is accepted, at most 1 MiB (as in 1.x, now
+  answered 413 rather than 400) and within 10 s of the head (new: 408). Both close the connection.
+- **The answer's `date`** is the alert's `startsAt`: one clock read for both, where 1.x read the
+  clock twice.
+- **The request log** keeps 1.x's fields (method, path without the query, status, duration); the
+  duration is written as Rust's `Debug` of a `Duration` (`1.2ms`).
+- **`/metrics`** is OpenMetrics text (`application/openmetrics-text`, ending in `# EOF`) where
+  1.x served the Prometheus text format: the sample names are unchanged, but a counter's `# TYPE`
+  and `# HELP` name the family without `_total`. `gotilert_build_info` and the `process_*`
+  families are new: 1.x's registry held neither, nor any `go_*` family.
 - **The summary** cut from a long message counts 120 characters, not 120 bytes, so it never splits
   a character.
 
@@ -147,5 +161,5 @@ rather than as an empty copy.
 The Go meta-tests under `test/` keep guarding the Go tree until the cutover. The `meta` crate
 starts with `workspace_lints` (every member opts into `[workspace.lints]`), `rust_common_pins`
 (one rust-common tag) and `rust_common_boundary` (one package per crate crossing rust-common's
-API). The boundary check's negative controls plant a split beside service-kit's packages, so they
-arrive with the phase that makes service-kit a dependency.
+API, with two negative controls: a second prometheus-client, and one declared beside service-kit's
+re-export).
