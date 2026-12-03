@@ -129,7 +129,7 @@ pub fn parse(content_type: Option<&str>, body: &[u8]) -> Result<Message, ParseEr
             )
         }
         BodyKind::Form => {
-            // The first value of each field counts, as Go's FormValue reads it.
+            // The first value of each field counts, as 1.x read a form.
             let field = |name: &str| {
                 form_urlencoded::parse(body)
                     .find(|(key, _)| key == name)

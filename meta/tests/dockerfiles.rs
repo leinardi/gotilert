@@ -101,9 +101,6 @@ const IGNORED: &[&str] = &[
     "**/.env.*",
     "target",
     "dist",
-    "test",
-    "cmd",
-    "internal",
 ];
 /// Ignore files `BuildKit` never reads for the shipped Dockerfile while the one beside it exists.
 const UNREAD_DOCKERIGNORES: &[&str] = &[".dockerignore", "deployments/docker/.dockerignore"];

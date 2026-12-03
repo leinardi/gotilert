@@ -486,9 +486,8 @@ gotilert's module of `stacks/github-repos/repos.tf`, never by hand or with
 
 The check to require is `ci-result`, set there as
 `default_branch_required_checks = ["ci-result"]`. `ci-result` needs every other job of `ci.yaml`
-(`pre-commit-all`, `conventional-commits`, `rust` and `image`, and `go-test` and
-`go-vulncheck` until the Go code is removed) and fails
-unless each one succeeded; `conventional-commits` alone may be skipped, off pull requests. A new
+(`pre-commit-all`, `conventional-commits`, `rust` and `image`) and fails unless each one
+succeeded; `conventional-commits` alone may be skipped, off pull requests. A new
 `ci.yaml` job therefore becomes required by joining `ci-result`'s `needs`, not the ruleset, and
 GitHub counting a skipped required job as passing is why the jobs themselves are not listed.
 The reviewdog annotation jobs (`actionlint`, `pre-commit-hooks`, `markdownlint`, `shellcheck`,

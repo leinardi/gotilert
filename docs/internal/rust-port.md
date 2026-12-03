@@ -1,10 +1,9 @@
 # The Rust port
 
-gotilert 2.0 is a Rust rewrite of the 1.x Go gateway. The Rust code lands beside the Go code, under
-commit types that do not release (`build`, `test`, `ci`, `chore`, `docs`), and the Go binary
-keeps shipping until one breaking cutover commit. This page records the decisions behind the port
-and maps every Go test to the Rust test that replaces it; the user-facing changes go to
-`docs/migration.md` at the cutover.
+gotilert 2.0 is a Rust rewrite of the 1.x Go gateway. The Rust code landed beside the Go code,
+under commit types that do not release (`build`, `test`, `ci`, `chore`, `docs`), and replaced it
+in one breaking cutover commit. This page records the decisions behind the port and maps every Go
+test to the Rust test that replaces it; the user-facing changes are in `docs/migration.md`.
 
 ## Shared crates
 
@@ -82,8 +81,7 @@ Each ported Rust test names the Go test it replaces in a doc comment (`/// Go: T
 
 ## Deliberate differences
 
-Behaviour that differs from 1.x on purpose; the user-facing ones go to `docs/migration.md` at the
-cutover.
+Behaviour that differs from 1.x on purpose; the user-facing ones are in `docs/migration.md`.
 
 - **Configuration problems** name the key by its schema path and its source, never the value: a
   key the schema does not know is reported under its known parent (`unknown key under apps[0]`),
@@ -97,19 +95,24 @@ cutover.
 - **A required key that was written but did not decode** is reported once, for its decoding, not a
   second time as missing.
 - **`server.listen_address`** takes an IP literal or nothing (every interface); 1.x resolved a host
-  name. Port 0 is refused.
+  name. Port 0 is refused. Unset, it is `:8008`; an unset 1.x `listenAddr` meant port 80.
+- **Labels** (`defaults.labels`, `apps[].labels`) must have Prometheus label names
+  (`[a-zA-Z_][a-zA-Z0-9_]*`) and text values; 1.x passed any name and value on to Alertmanager.
+- **`log.level` and `log.format`** take only their exact lower-case values (`debug`, `info`,
+  `warn`, `error`; `text`, `json`); 1.x also took other cases, `warning`, `fatal` and `panic`.
 - **`alertmanager.url`** refuses credentials, a query and a fragment; its path is kept as the base
   of `/api/v2/alerts` and `/-/ready`.
 - **App tokens** may not be blank or start or end with white space, and two apps may not share
   one; `token_file` and the `*_file` keys are read trimmed.
 - **A form body** is read from the body only: 1.x's `FormValue` also read the URL query, so a
   `?message=` parameter is ignored now. The first value of a repeated field counts, as in 1.x.
-- **A JSON body** is decoded strictly: `priority` must be an integer (not `"5"` or `5.0`), and a
-  field name in another case is not the field.
-- **Forwarding budget**: `alertmanager.timeout` still bounds the whole forward, retries and
-  backoff included, but each attempt is now bounded by `attempt_timeout` (default
-  `min(2s, timeout)`) where 1.x gave every attempt the whole `timeout`; a retry starts only when
-  the budget left exceeds its backoff.
+- **A JSON body** is decoded strictly: a field name in another case is not the field (1.x's
+  `encoding/json` matched it case-insensitively), and a field given twice is refused (1.x took the
+  last). `priority` must be an integer, as in 1.x.
+- **Forwarding budget**: `alertmanager.timeout` (default 5s; unset in 1.x, it meant no overall
+  limit) still bounds the whole forward, retries and backoff included, but each attempt is now
+  bounded by `attempt_timeout` (default `min(2s, timeout)`) where 1.x gave every attempt the whole
+  `timeout`; a retry starts only when the budget left exceeds its backoff.
 - **Upstream answers** are decided on their status alone and their body is never read: a 2xx is a
   success as soon as its headers arrive, so a stalled success body can no longer turn into a
   timeout and a retry. 1.x kept up to 64 KiB of an error body and logged it; the port keeps the
@@ -173,16 +176,12 @@ rather than as an empty copy.
 
 ## Meta-tests
 
-The Go meta-tests under `test/` keep guarding the Go tree until the cutover. The `meta` crate
-starts with `workspace_lints` (every member opts into `[workspace.lints]`), `rust_common_pins`
-(one rust-common tag) and `rust_common_boundary` (one package per crate crossing rust-common's
-API, with two negative controls: a second prometheus-client, and one declared beside service-kit's
-re-export).
-
-The release tooling moved over before the cutover (one pull request, so nothing ships early): the
-Dockerfile packages the musl binaries from `dist/`, the release, scan and warmup workflows are
-swarm-scheduler-exporter's, and CI gained the `image` job. With them came `toolchain`,
-`dockerfiles`, `vacuous_flags` and `ci_gates` (the last adds a check that the `ci-result`
-aggregator's jq filter decides as its comment says), replacing `test/toolchain` and
-`test/dockerfiles`. The Go jobs (`go-test`, `go-vulncheck`, the golangci hooks) stay in
-`ci.yaml` and `ci-result` until the Go tree goes.
+The `meta` crate replaced the Go meta-tests under `test/`: `workspace_lints` (every member opts
+into `[workspace.lints]`), `rust_common_pins` (one rust-common tag), `rust_common_boundary` (one
+package per crate crossing rust-common's API, with two negative controls: a second
+prometheus-client, and one declared beside service-kit's re-export), `toolchain` (the pins and the
+whole-tree hooks), `dockerfiles` (the image's stages, posture, labels and build context),
+`vacuous_flags`, `ci_gates` (with a check that the `ci-result` aggregator's jq filter decides as
+its comment says) and `license_headers` (which drives `scripts/check-license-headers.sh` in
+scratch repositories). The release tooling moved over before the cutover, in the same pull
+request, so nothing shipped early.

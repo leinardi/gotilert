@@ -31,7 +31,7 @@ MK_COMMON_VERSION     ?= v1
 MK_COMMON_DIR         := $(REPO_ROOT)/.mk
 
 # Shared snippets coming from make-common
-MK_COMMON_FILES       := docker.mk help.mk go.mk password.mk pre-commit.mk rust.mk rust-release.mk image.mk
+MK_COMMON_FILES       := docker.mk help.mk password.mk pre-commit.mk rust.mk rust-release.mk image.mk
 
 # Repo-local snippets that are NOT in make-common
 MK_LOCAL_FILES        := docker-run.mk audit-deps.mk verify.mk
@@ -49,8 +49,6 @@ MK_COMMON_BOOTSTRAP := $(shell "$(MK_COMMON_BOOTSTRAP_SCRIPT)" \
 # Project-specific config
 # -----------------------------------------------------------------------------
 BIN_NAME     ?= gotilert
-GO_CMD       ?= ./cmd/gotilert
-GO_PKG       ?= ./...
 DIST_DIR     ?= dist
 
 # rust-pin-bump (rust.mk): the rust-common pins it moves, and the doc whose current-pin line it
@@ -100,8 +98,8 @@ IMAGE_NAME   ?= $(BIN_NAME)
 IMAGE_REPO   ?= $(IMAGE_NAME)
 IMAGE_TAG    ?= $(GIT_VERSION)
 
-# Drop-in runtime defaults (matches old `run`/`docker-run`)
-ARGS ?= --config.file=examples/gotilert.yaml --log-level debug
+# rust-run defaults: the example configuration
+ARGS ?= --config examples/gotilert.yaml
 DOCKER_RUN_ARGS ?=
 
 # -----------------------------------------------------------------------------

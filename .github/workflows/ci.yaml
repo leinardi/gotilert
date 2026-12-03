@@ -24,9 +24,8 @@ permissions:
 
 jobs:
   # The authoritative lint gate: every pre-commit hook over every file, with the versions pinned in
-  # .pre-commit-config.yaml. Skipped here because a dedicated job below runs the same thing:
-  # cargo-test and cargo-deny (rust), and until the Go code is removed go-test-repo-mod (go-test)
-  # and audit-deps-go (go-vulncheck).
+  # .pre-commit-config.yaml. Two hooks are skipped because the rust job below runs the same thing:
+  # cargo-test and cargo-deny.
   pre-commit-all:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -53,12 +52,6 @@ jobs:
         with:
           shared-key: ci
           save-if: false
-
-      # For the golangci-lint hooks, until the Go code is removed.
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
 
       # The id gives the resolved Python version, which is part of the cache key.
       - name: Set up Python
@@ -89,7 +82,7 @@ jobs:
 
       - name: Run every pre-commit hook on every file
         env:
-          SKIP: cargo-test,cargo-deny,go-test-repo-mod,audit-deps-go
+          SKIP: cargo-test,cargo-deny
         run: pre-commit run --all-files --show-diff-on-failure
 
       # pre-commit fails a hook that modifies a tracked file, which covers the auto-fixing hooks
@@ -164,9 +157,6 @@ jobs:
             check-added-large-files
             dclint
             droast
-            golangci-lint-config-verify
-            golangci-lint-fmt
-            golangci-lint-full
 
   markdownlint:
     if: github.event_name == 'pull_request'
@@ -322,44 +312,6 @@ jobs:
       - name: Check dependencies with cargo-deny
         run: make rust-deny
 
-  # setup-go's built-in cache (keyed on go.sum) is enough at this size. ./... includes the Go
-  # meta-tests still under test/ (docs, licence headers, suppressions); the Go tree goes at the
-  # cutover.
-  go-test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
-      - name: Run unit tests with the race detector
-        run: go test -race ./...
-
-  # The source-aware govulncheck scan (make audit-deps-go). It needs Go and the network, so it
-  # does not fit the reviewdog pre-commit-hooks job above, which runs an explicit hook allowlist.
-  # The .mk snippets are committed, so the make bootstrap only reads them here.
-  go-vulncheck:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
-      - name: Scan dependencies for known vulnerabilities
-        run: make audit-deps-go
-
   # The release's packaging path, on every pull request and every push to main: the static release
   # binaries built with the release's own make target (rust-release-binaries), then the image's
   # prebuilt target, which COPYs those binaries, for both shipped platforms. linux/amd64 runs the
@@ -508,8 +460,6 @@ jobs:
     needs:
       - pre-commit-all
       - conventional-commits
-      - go-test
-      - go-vulncheck
       - rust
       - image
     runs-on: ubuntu-latest

@@ -5,13 +5,7 @@
 
 # CI, docs, tests and agent tooling: none of it is an input of the image. The meta crate stays: it
 # is a workspace member, and cargo reads every member's manifest before it builds the one binary.
-# tests is only the root package's test targets, which cargo build does not need. The Go tree is
-# not an input either.
-cmd
-internal
-test
-go.mod
-go.sum
+# tests is only the root package's test targets, which cargo build does not need.
 .github
 .claude
 .agents

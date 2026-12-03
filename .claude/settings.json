@@ -7,22 +7,12 @@
       "Bash(cargo test *)",
       "Bash(make check)",
       "Bash(make check-stage)",
-      "Bash(make go-build)",
-      "Bash(make go-test)",
-      "Bash(make go-vet)",
-      "Bash(make go-lint)",
       "Bash(make rust-build)",
       "Bash(make rust-clippy)",
       "Bash(make rust-fmt)",
       "Bash(make rust-fmt-check)",
       "Bash(make rust-test)",
       "Bash(make verify)",
-      "Bash(make verify-go)",
-      "Bash(go test *)",
-      "Bash(go build *)",
-      "Bash(go vet *)",
-      "Bash(gofmt *)",
-      "Bash(golangci-lint run *)",
       "Bash(pre-commit run *)",
       "Bash(rustfmt *)",
       "Bash(scripts/check-*.sh)",
@@ -45,10 +35,6 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/hooks/rustfmt-on-edit.sh"
-          },
-          {
-            "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/hooks/gofmt-on-edit.sh"
           }
         ]
       }

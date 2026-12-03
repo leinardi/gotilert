@@ -23,7 +23,6 @@
  */
 
 //! The gotilert binary: runs the gateway on a runtime of its own and returns its exit code.
-//! Until the cutover the image still ships the Go binary.
 
 use std::io::Write as _;
 use std::process::ExitCode;

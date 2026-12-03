@@ -49,13 +49,7 @@ const GATES: CiGates<'static> = CiGates {
         "shellcheck",
         "yamllint",
     ],
-    // The two Go hooks have jobs of their own until the Go code is removed at the cutover.
-    skipped_hook_runners: &[
-        ("cargo-test", "rust"),
-        ("cargo-deny", "rust"),
-        ("go-test-repo-mod", "go-test"),
-        ("audit-deps-go", "go-vulncheck"),
-    ],
+    skipped_hook_runners: &[("cargo-test", "rust"), ("cargo-deny", "rust")],
 };
 
 fn parse(file: &str, content: &str) -> Value {

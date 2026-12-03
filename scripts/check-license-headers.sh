@@ -28,12 +28,11 @@
 # tracked source file whose first lines do not carry the MIT notice with Roberto Leinardi's
 # copyright, so a header copied from another project is caught as surely as a missing one.
 #
-# Governed: Go, Rust and shell sources, Dockerfiles, the Makefile and the repo-local .mk fragments.
-# The header may be written in any of their comment styles: a /* */ block with " * " lines (Go and
-# Rust), or "# " lines (everything else). Exempt: the make-common files the bootstrap fetches
-# (upstream, under make-common's own header: the .mk files named in the Makefile's
-# MK_COMMON_FILES, and scripts/bootstrap-mk-common.sh). YAML, JSON, TOML and Markdown are never
-# governed.
+# Governed: Rust and shell sources, Dockerfiles, the Makefile and the repo-local .mk fragments.
+# The header may be written in any of their comment styles: a /* */ block with " * " lines (Rust),
+# or "# " lines (everything else). Exempt: the make-common files the bootstrap fetches (upstream,
+# under make-common's own header: the .mk files named in the Makefile's MK_COMMON_FILES, and
+# scripts/bootstrap-mk-common.sh). YAML, JSON, TOML and Markdown are never governed.
 
 set -euo pipefail
 
@@ -83,7 +82,7 @@ is_governed() {
 	base="${path##*/}"
 
 	case "${path}" in
-	*.go | *.rs | *.sh | .mk/*.mk)
+	*.rs | *.sh | .mk/*.mk)
 		return 0
 		;;
 	esac
@@ -153,7 +152,7 @@ done < <(git ls-files -z)
 if [[ ${#missing[@]} -gt 0 ]]; then
 	echo "These files lack the gotilert MIT header:" >&2
 	printf '  %s\n' "${missing[@]}" >&2
-	echo "Copy the header from any Go, Rust or shell file (IntelliJ: the MIT copyright profile), with" >&2
+	echo "Copy the header from any Rust or shell file (IntelliJ: the MIT copyright profile), with" >&2
 	echo "the year of the file's first commit." >&2
 	exit 1
 fi

@@ -169,7 +169,7 @@ fn refuse(arguments: &[OsString]) -> Result<(), String> {
                 "single-dash long flags are not supported: '-{name}'; use '--{name}'"
             ));
         }
-        // -h is the only short flag; anything longer is a Go-style flag.
+        // -h is the only short flag; anything longer is a 1.x single-dash flag.
         if rest.chars().count() > 1 {
             return Err(format!("unknown flag: '-{name}'"));
         }

@@ -31,26 +31,7 @@ tmp/
 
 # Build outputs: cargo's, and the release binaries
 /target/
-
-# --- Go build outputs ---
 /dist/
-/bin/
-/build/
-/coverage.out
-/coverage.html
-*.test
-*.out
-*.prof
-*.pprof
-*.coverprofile
-profile.*
-
-# Go workspaces (if you ever use them)
-go.work
-go.work.sum
-
-# Vendoring (if you ever run go mod vendor)
-vendor/
 
 # Claude Code: the shared settings and the skills symlink are tracked; local settings
 # (settings.local.json) and session state never are.
