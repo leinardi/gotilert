@@ -104,7 +104,7 @@ rustls-native-certs = "0.8.5"
 http-body-util = "0.1.5"
 bytes = "1.12.2"
 # The basic credentials' encoding.
-base64 = "0.22.1"
+base64 = "0.23.1"
 tokio = { version = "1.54.1", default-features = false, features = ["net", "time"] }
 thiserror = "2.0.18"
 # The injected wall clock (rust-common): the answers' dates and the alerts' times.
