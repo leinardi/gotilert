@@ -157,24 +157,40 @@ fn a_gate_removed_from_jobs_and_needs_is_refused() {
 
 /// Each skipped hook whose runner job (from [`GATES`]) has no `run` step with a line that is the
 /// hook's command in [`HOOK_COMMANDS`]: a runner that no longer runs the hook leaves it run by
-/// nothing in CI.
+/// nothing in CI. The runner must also run it on every event `pre-commit-all` skips it on: the
+/// step carries no `if`, and the job the same `if` as `pre-commit-all` (none, today), so a
+/// push-only runner cannot leave a pull request with the hook run by nothing.
 fn runner_problems(workflow: &Value) -> Vec<String> {
-    let jobs = yaml::jobs(workflow);
+    let jobs = &workflow["jobs"];
+    let pre_commit_if = jobs[GATES.pre_commit_job].get("if");
     let mut problems = Vec::new();
     for &(hook, runner) in GATES.skipped_hook_runners {
         let Some(&(_, command)) = HOOK_COMMANDS.iter().find(|(name, _)| *name == hook) else {
             problems.push(format!("{hook} has no command recorded"));
             continue;
         };
-        let runs = jobs.get(runner).is_some_and(|job| {
-            job.steps
-                .iter()
-                .filter_map(|step| step["run"].as_str())
-                .flat_map(str::lines)
-                .any(|line| line.trim() == command)
+        let job = &jobs[runner];
+        let step = job["steps"].as_array().into_iter().flatten().find(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|run| run.lines().any(|line| line.trim() == command))
         });
-        if !runs {
+        let Some(step) = step else {
             problems.push(format!("the {runner} job does not run {hook} ({command})"));
+            continue;
+        };
+        if job.get("if") != pre_commit_if {
+            problems.push(format!(
+                "the {runner} job runs {hook} under the condition {:?}, where {} has {:?}",
+                job.get("if"),
+                GATES.pre_commit_job,
+                pre_commit_if
+            ));
+        }
+        if let Some(condition) = step.get("if") {
+            problems.push(format!(
+                "the {runner} job runs {hook} ({command}) only if {condition}"
+            ));
         }
     }
     problems
@@ -204,6 +220,43 @@ fn a_runner_without_its_hook_is_refused() {
     assert_eq!(
         runner_problems(&workflow),
         ["the rust job does not run cargo-deny (make rust-deny)"]
+    );
+}
+
+/// The negative control, on copies of the real ci.yaml: the cargo-deny step made push-only is one
+/// problem, and the whole rust job made push-only is one per hook it runs, though both still hold
+/// the command.
+#[test]
+fn a_runner_that_skips_pull_requests_is_refused() {
+    let push_only = Value::String("github.event_name == 'push'".to_owned());
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let steps = workflow["jobs"]["rust"]["steps"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("the rust job has no steps"));
+    let step = steps
+        .iter_mut()
+        .find(|step| step["run"].as_str() == Some("make rust-deny"))
+        .and_then(Value::as_object_mut)
+        .unwrap_or_else(|| panic!("the rust job has no make rust-deny step"));
+    assert!(step.insert("if".to_owned(), push_only.clone()).is_none());
+    assert_eq!(
+        runner_problems(&workflow),
+        ["the rust job runs cargo-deny (make rust-deny) only if \"github.event_name == 'push'\""]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let job = workflow["jobs"]["rust"]
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("ci.yaml has no rust job"));
+    assert!(job.insert("if".to_owned(), push_only).is_none());
+    let problems = runner_problems(&workflow);
+    assert_eq!(problems.len(), HOOK_COMMANDS.len(), "{problems:?}");
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem.starts_with("the rust job runs cargo-")),
+        "{problems:?}"
     );
 }
 
@@ -274,9 +327,9 @@ fn ci_structure_rules() {
 /// The aggregator's jq call, which its filter follows.
 const AGGREGATOR_JQ: &str = "jq -r --arg event \"${EVENT}\" '";
 
-/// The ci-result step's jq filter, read from ci.yaml: the text between `jq -r --arg event
-/// "${EVENT}" '` and the closing quote, in the one `run` step that calls it.
-fn aggregator_filter(workflow: &Value) -> String {
+/// The ci-result step's whole `run` script, read from ci.yaml: the one `run` step that calls the
+/// aggregator's jq filter.
+fn aggregator_script(workflow: &Value) -> String {
     let steps = workflow["jobs"]["ci-result"]["steps"]
         .as_array()
         .unwrap_or_else(|| panic!("ci-result has no steps"));
@@ -291,6 +344,13 @@ fn aggregator_filter(workflow: &Value) -> String {
             scripts.len()
         );
     };
+    (*script).to_owned()
+}
+
+/// The ci-result step's jq filter, read from ci.yaml: the text between `jq -r --arg event
+/// "${EVENT}" '` and the closing quote, in the one `run` step that calls it.
+fn aggregator_filter(workflow: &Value) -> String {
+    let script = aggregator_script(workflow);
     let start = script
         .find(AGGREGATOR_JQ)
         .unwrap_or_else(|| panic!("the ci-result step runs no jq filter"));
@@ -392,6 +452,102 @@ fn the_aggregator_decides_as_documented() {
     }
 }
 
+/// Whether the aggregator's whole `run` script, run by bash with `NEEDS` and `EVENT` as ci.yaml
+/// passes them, exits 0.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the meta-test runs the aggregator's own run script"
+)]
+fn aggregator_passes(script: &str, event: &str, needs: &str) -> bool {
+    let output = std::process::Command::new("bash")
+        .args(["-c", script])
+        .env("NEEDS", needs)
+        .env("EVENT", event)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run bash: {error}"));
+    output.status.success()
+}
+
+/// What is wrong with the aggregator's exit status, over the real script of `workflow`: it must
+/// pass when every needed job succeeded (and on a push with conventional-commits skipped), and
+/// fail on a pull request with conventional-commits skipped and on any other needed job that
+/// failed. Printing the failure is not enough: the required check reads only the exit status.
+fn aggregator_exit_problems(workflow: &Value) -> Vec<String> {
+    let script = aggregator_script(workflow);
+    let needed: Vec<String> = workflow["jobs"]["ci-result"]["needs"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ci-result needs nothing"))
+        .iter()
+        .filter_map(|job| job.as_str().map(str::to_owned))
+        .collect();
+    let mut cases = vec![
+        ("pull_request", needs(&needed, &[]), true),
+        (
+            "push",
+            needs(&needed, &[("conventional-commits", "skipped")]),
+            true,
+        ),
+        (
+            "pull_request",
+            needs(&needed, &[("conventional-commits", "skipped")]),
+            false,
+        ),
+    ];
+    for job in needed.iter().filter(|job| *job != "conventional-commits") {
+        cases.push(("push", needs(&needed, &[(job.as_str(), "failure")]), false));
+        cases.push((
+            "pull_request",
+            needs(&needed, &[(job.as_str(), "failure")]),
+            false,
+        ));
+    }
+    cases
+        .into_iter()
+        .filter(|(event, needs, want)| aggregator_passes(&script, event, needs) != *want)
+        .map(|(event, needs, want)| {
+            let verdict = if want { "fails" } else { "passes" };
+            format!("the aggregator {verdict} on {event} with {needs}")
+        })
+        .collect()
+}
+
+/// The aggregator's own `run` script exits 0 exactly when the needed jobs succeeded.
+#[test]
+fn the_aggregator_exits_as_it_decides() {
+    let problems = aggregator_exit_problems(&read_yaml(CI_WORKFLOW));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// The negative control, on a copy of the real ci.yaml whose aggregator reports the failed jobs
+/// and exits 0: the jq filter is unchanged, the exit status is refused.
+#[test]
+fn an_aggregator_that_exits_0_on_failure_is_refused() {
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let filter = aggregator_filter(&workflow);
+    let step = workflow["jobs"]["ci-result"]["steps"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("ci-result has no steps"))
+        .iter_mut()
+        .find(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|script| script.contains(AGGREGATOR_JQ))
+        })
+        .unwrap_or_else(|| panic!("ci-result has no aggregator step"));
+    let script = step["run"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(script.matches("exit 1").count(), 1, "{script}");
+    step["run"] = Value::String(script.replace("exit 1", "exit 0"));
+    assert_eq!(aggregator_filter(&workflow), filter);
+    let problems = aggregator_exit_problems(&workflow);
+    assert!(!problems.is_empty(), "the copy that exits 0 passed");
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem.contains(" passes on ")),
+        "{problems:?}"
+    );
+}
+
 /// What is wrong with the `require-ci-green` steps of `release`: each must name a workflow that
 /// exists here and a job in it, the action's defaults (.github/workflows/ci.yaml, ci-result)
 /// included, and that pair must be ci.yaml's ci-result, the one check that stands for every gate;
@@ -486,6 +642,141 @@ fn a_release_gate_on_another_job_is_refused() {
             problems.iter().all(|problem| problem == want),
             "{problems:?}"
         );
+    }
+}
+
+/// The release job, which publishes: it must wait for the CI gate.
+const PUBLISHER: &str = "release";
+
+/// The parts of the GitHub expression `condition` (its `${{ }}` wrapper removed) joined by
+/// `operator` outside parentheses and quotes.
+fn top_level<'condition>(condition: &'condition str, operator: &str) -> Vec<&'condition str> {
+    let expression = condition.trim();
+    let expression = expression
+        .strip_prefix("${{")
+        .and_then(|inner| inner.strip_suffix("}}"))
+        .unwrap_or(expression);
+    let mut parts = Vec::new();
+    let (mut depth, mut quoted, mut start) = (0_i32, false, 0);
+    for (at, character) in expression.char_indices() {
+        match character {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            _ if !quoted && depth == 0 && expression[at..].starts_with(operator) && at >= start => {
+                parts.push(expression[start..at].trim());
+                start = at + operator.len();
+            }
+            _ => {}
+        }
+    }
+    parts.push(expression[start..].trim());
+    parts
+}
+
+/// What is wrong with how the publishing job of `release` waits for each job that holds a
+/// `require-ci-green` step: it must need that job, and its `if` must require that job's success
+/// as one of its top-level `&&` terms, with no top-level `||` that would let it run without.
+fn publisher_problems(release: &Value) -> Vec<String> {
+    let jobs = release["jobs"]
+        .as_object()
+        .unwrap_or_else(|| panic!("release.yaml has no jobs"));
+    let gates: Vec<&String> = jobs
+        .iter()
+        .filter(|(_, job)| {
+            job["steps"].as_array().into_iter().flatten().any(|step| {
+                step["uses"]
+                    .as_str()
+                    .is_some_and(|uses| uses.contains("/require-ci-green@"))
+            })
+        })
+        .map(|(name, _)| name)
+        .collect();
+    let Some(publisher) = jobs.get(PUBLISHER) else {
+        return vec![format!("release.yaml has no {PUBLISHER} job")];
+    };
+    let needs = yaml::jobs(release)
+        .get(PUBLISHER)
+        .map(|job| job.needs.clone())
+        .unwrap_or_default();
+    let condition = publisher["if"].as_str().unwrap_or_default();
+    let disjuncts = top_level(condition, "||");
+    let conjuncts = top_level(condition, "&&");
+    let mut problems = Vec::new();
+    if gates.is_empty() {
+        problems.push("release.yaml has no job with a require-ci-green step".to_owned());
+    }
+    for gate in gates {
+        if !needs.iter().any(|need| need == gate) {
+            problems.push(format!("the {PUBLISHER} job does not need {gate}"));
+        }
+        let success = format!("needs.{gate}.result == 'success'");
+        if disjuncts.len() > 1 || !conjuncts.iter().any(|term| *term == success) {
+            problems.push(format!(
+                "the {PUBLISHER} job's condition {condition:?} does not require {success}"
+            ));
+        }
+    }
+    problems
+}
+
+/// The release job needs ci-green and runs only when it succeeded: a publisher that no longer
+/// waits for the gate would publish whatever CI said.
+#[test]
+fn the_publisher_waits_for_the_ci_gate() {
+    let problems = publisher_problems(&read_yaml(RELEASE_WORKFLOW));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// The negative controls, on copies of the real release.yaml whose ci-green job stays as it is:
+/// the release job no longer needs it, its condition no longer requires it, and its condition
+/// gains a top-level `||` that runs it without.
+#[test]
+fn a_publisher_disconnected_from_the_ci_gate_is_refused() {
+    let success = " && needs.ci-green.result == 'success'";
+    for (name, edit, want) in [
+        (
+            "needs",
+            0,
+            ["the release job does not need ci-green"].as_slice(),
+        ),
+        ("condition", 1, &["condition"][..]),
+        ("both", 2, &["does not need ci-green", "condition"][..]),
+        ("an or", 3, &["condition"][..]),
+    ] {
+        let mut release = read_yaml(RELEASE_WORKFLOW);
+        let publisher = &mut release["jobs"][PUBLISHER];
+        if edit == 0 || edit == 2 {
+            let needs = publisher["needs"]
+                .as_array_mut()
+                .unwrap_or_else(|| panic!("the release job needs nothing"));
+            let before = needs.len();
+            needs.retain(|need| need.as_str() != Some("ci-green"));
+            assert_eq!(
+                needs.len() + 1,
+                before,
+                "the release job does not need ci-green"
+            );
+        }
+        let condition = publisher["if"].as_str().unwrap_or_default().to_owned();
+        if edit == 1 || edit == 2 {
+            assert!(condition.contains(success), "{condition}");
+            publisher["if"] = Value::String(condition.replacen(success, "", 1));
+        }
+        if edit == 3 {
+            assert!(condition.starts_with("${{ "), "{condition}");
+            publisher["if"] =
+                Value::String(condition.replacen("${{ ", "${{ github.event_name == 'push' || ", 1));
+        }
+        assert!(
+            release["jobs"]["ci-green"].is_object(),
+            "{name}: ci-green is gone"
+        );
+        let problems = publisher_problems(&release);
+        assert_eq!(problems.len(), want.len(), "{name}: {problems:?}");
+        for (problem, want) in problems.iter().zip(want) {
+            assert!(problem.contains(want), "{name}: {problems:?}");
+        }
     }
 }
 

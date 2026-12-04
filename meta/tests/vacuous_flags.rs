@@ -135,10 +135,25 @@ const RELEASE_WORKFLOW: &str = ".github/workflows/release.yaml";
 /// continue on error carries.
 const REUSE_CONDITION: &str = "steps.mode.outputs.mode == 'reuse'";
 
+/// Whether the step condition `condition` holds only on a reuse: [`REUSE_CONDITION`] is one of
+/// its `&&` terms, and it has no `||`, which could run the scan on a fresh build as well.
+fn implies_reuse(condition: &str) -> bool {
+    let expression = condition.trim();
+    let expression = expression
+        .strip_prefix("${{")
+        .and_then(|inner| inner.strip_suffix("}}"))
+        .unwrap_or(expression);
+    !expression.contains("||")
+        && expression
+            .split("&&")
+            .any(|term| term.trim() == REUSE_CONDITION)
+}
+
 /// What is wrong with the `continue-on-error` directives of the release workflow `content`: the
 /// allowed fragment is excused anywhere in the file by the line scan, so here each one must sit on
-/// a trivy-gate scan of the reused image (an id `reuse-scan-*`, under [`REUSE_CONDITION`]), never
-/// on a job or on a scan that gates a release.
+/// a trivy-gate scan of the reused image (an id `reuse-scan-*`, under a condition that implies
+/// [`REUSE_CONDITION`]: one of its `&&` terms, with no `||` anywhere), never on a job or on a scan
+/// that gates a release.
 fn continue_on_error_problems(content: &str) -> Vec<Problem> {
     let document = match yaml::parse(RELEASE_WORKFLOW, content) {
         Ok(document) => document,
@@ -162,7 +177,7 @@ fn continue_on_error_problems(content: &str) -> Vec<Problem> {
             }
             let text = |key: &str| step[key].as_str().unwrap_or_default().to_owned();
             if text("id").starts_with("reuse-scan-")
-                && text("if").contains(REUSE_CONDITION)
+                && implies_reuse(&text("if"))
                 && text("uses").contains("/trivy-gate@")
             {
                 reused += 1;
@@ -225,6 +240,38 @@ fn continue_on_error_on_a_required_scan_is_refused() {
         "{}",
         report(&problems)
     );
+}
+
+/// The negative control, on a copy of the real release.yaml: a reused-image scan whose condition
+/// also runs it on a fresh build still names the reuse, and is refused.
+#[test]
+fn a_reuse_scan_that_also_runs_on_a_build_is_refused() {
+    let content = meta::repo().read(RELEASE_WORKFLOW);
+    let condition = "        if: ${{ !inputs.dry_run && steps.mode.outputs.mode == 'reuse' }}\n";
+    let scan = "        id: reuse-scan-amd64\n";
+    let at = content
+        .find(scan)
+        .unwrap_or_else(|| panic!("{scan:?} is gone"));
+    assert!(
+        content[at + scan.len()..].starts_with(condition),
+        "{condition:?} no longer follows {scan:?}"
+    );
+    let mut broken = content.clone();
+    broken.replace_range(
+        at + scan.len()..at + scan.len() + condition.len(),
+        "        if: ${{ steps.mode.outputs.build == 'true' || steps.mode.outputs.mode == 'reuse' }}\n",
+    );
+    let problems = continue_on_error_problems(&broken);
+    assert_eq!(problems.len(), 1, "{}", report(&problems));
+    assert!(
+        problems[0]
+            .message
+            .contains("Scan the reused linux/amd64 image"),
+        "{}",
+        report(&problems)
+    );
+    assert!(!implies_reuse("steps.mode.outputs.mode != 'reuse'"));
+    assert!(implies_reuse(&condition.trim().replacen("if: ", "", 1)));
 }
 
 /// Go: `TestVacuousFlagsAreRecognized`, the negative control: each flag, written as a gate would

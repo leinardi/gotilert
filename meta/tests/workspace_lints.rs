@@ -26,7 +26,7 @@
 //! it when its own manifest opts in: `[lints]` is not inherited by workspace members. A member that
 //! forgets `[lints] workspace = true` builds and passes clippy with the default lints, silently.
 //! The check is `repo_meta::workspace::lint_opt_in`; the negative controls run it on scratch
-//! repositories.
+//! repositories holding altered copies of the real manifests.
 
 use repo_meta::scratch::ScratchRepo;
 use repo_meta::workspace::lint_opt_in;
@@ -40,10 +40,24 @@ fn every_workspace_member_opts_into_the_workspace_lints() {
     assert!(problems.is_empty(), "{}", report(&problems));
 }
 
-const ROOT: &str = "[workspace]\nmembers = [\".\", \"meta\"]\n\n[workspace.lints.rust]\n\
-                    unsafe_code = \"forbid\"\n\n[workspace.lints.clippy]\nall = \"deny\"\n\n\
-                    [lints]\nworkspace = true\n";
-const MEMBER: &str = "[package]\nname = \"meta\"\n\n[lints]\nworkspace = true\n";
+/// `content` with `from` replaced by `to`; `from` must be there exactly once, so an edit cannot
+/// silently change nothing.
+fn edited(content: &str, from: &str, to: &str) -> String {
+    assert_eq!(content.matches(from).count(), 1, "{from:?}");
+    content.replacen(from, to, 1)
+}
+
+/// `content` without the text from `start` up to, not including, `end`.
+fn cut(content: &str, start: &str, end: &str) -> String {
+    let from = content
+        .find(start)
+        .unwrap_or_else(|| panic!("{start:?} is gone"));
+    let to = from
+        + content[from..]
+            .find(end)
+            .unwrap_or_else(|| panic!("{end:?} does not follow {start:?}"));
+    edited(content, &content[from..to], "")
+}
 
 /// The lint opt-in of a scratch workspace whose root manifest is `root` and whose `meta` member's
 /// is `member`.
@@ -54,43 +68,52 @@ fn scratch_problems(root: &str, member: &str) -> Vec<String> {
     strings(&lint_opt_in(&scratch.repo(), None))
 }
 
-/// The negative controls: each manifest below breaks one rule, and the clean workspace passes.
+/// The negative controls, on copies of the real root and member manifests in a scratch workspace:
+/// each edit breaks one rule, and the unedited copies pass.
 #[test]
 fn lint_opt_in_rejects_each_escape() {
-    assert_eq!(scratch_problems(ROOT, MEMBER), Vec::<String>::new());
+    let repo = meta::repo();
+    let (root, member) = (repo.read("Cargo.toml"), repo.read("meta/Cargo.toml"));
+    assert_eq!(scratch_problems(&root, &member), Vec::<String>::new());
+    let opt_in = "[lints]\nworkspace = true\n";
+    let after_lints = "\n# Dependency conventions";
     for (name, root, member, want) in [
         (
             "a member without the opt-in",
-            ROOT,
-            "[package]\nname = \"meta\"\n",
+            root.clone(),
+            edited(&member, opt_in, ""),
             "meta/Cargo.toml",
         ),
         (
             "the root package without the opt-in",
-            &*ROOT.replace("[lints]\nworkspace = true\n", ""),
-            MEMBER,
+            edited(&root, opt_in, ""),
+            member.clone(),
             "Cargo.toml",
         ),
         (
             "a glob member",
-            &*ROOT.replace("\"meta\"", "\"crates/*\""),
-            MEMBER,
+            edited(
+                &root,
+                "members = [\".\", \"meta\"]",
+                "members = [\".\", \"crates/*\"]",
+            ),
+            member.clone(),
             "is a glob",
         ),
         (
             "no clippy lints",
-            &*ROOT.replace("[workspace.lints.clippy]\nall = \"deny\"\n", ""),
-            MEMBER,
+            cut(&root, "[workspace.lints.clippy]\n", after_lints),
+            member.clone(),
             "[workspace.lints.clippy] is missing",
         ),
         (
             "no workspace lints",
-            "[workspace]\nmembers = [\"meta\"]\n",
-            MEMBER,
+            cut(&root, "[workspace.lints.rust]\n", after_lints),
+            member.clone(),
             "no [workspace.lints] table",
         ),
     ] {
-        let problems = scratch_problems(root, member);
+        let problems = scratch_problems(&root, &member);
         assert!(
             problems.iter().any(|problem| problem.contains(want)),
             "{name}: want a problem containing {want:?}, got {problems:?}"

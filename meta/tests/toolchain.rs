@@ -164,9 +164,8 @@ const ZIGBUILD_DOCKERFILE: &str = r"(?m)^ARG CARGO_ZIGBUILD_VERSION=(\S+)$";
 /// shellcheck-py adds a fourth component of its own (v0.11.0.1), so only the first three count.
 const SHELLCHECK_HOOK: &str =
     r"repo: https://github\.com/shellcheck-py/shellcheck-py\s+rev:\s*v?(\d+\.\d+\.\d+)(?:\.\d+)?";
-/// The `version` input of every gh-composite-actions setup-shellcheck step in CI.
-const SHELLCHECK_ACTION: &str =
-    r"setup-shellcheck@[0-9a-f]{40}[^\n]*\n\s*with:\s*\n\s*version:\s*v?(\d+\.\d+\.\d+)";
+/// gh-composite-actions' setup-shellcheck, whose `version` input every CI step sets.
+const SETUP_SHELLCHECK: &str = "leinardi/gh-composite-actions/setup-shellcheck";
 /// A Trivy version written down anywhere under .github: trivy-gate's `trivy-version` input, a
 /// `TRIVY_VERSION`, or a setup-trivy step of its own.
 const TRIVY_PIN: &str = r"(?m)trivy-version:|TRIVY_VERSION|aquasecurity/setup-trivy";
@@ -254,6 +253,44 @@ fn zigbuild_inputs(edit: Edit, file: &str, input: &str) -> (Vec<PinValue>, Vec<P
             None => problems.push(Problem::at(
                 file,
                 format!("a {SETUP_ZIGBUILD} step sets no {input}"),
+            )),
+        }
+    }
+    (values, problems)
+}
+
+/// The `version` input of every setup-shellcheck step in CI, read from its parsed `with:`
+/// whatever the order of its inputs, without its `v`; a file with no such step, or a step without
+/// the input, is a problem.
+fn shellcheck_versions(edit: Edit) -> (Vec<PinValue>, Vec<Problem>) {
+    let document = match yaml::parse(CI_WORKFLOW, &read(edit, CI_WORKFLOW)) {
+        Ok(document) => document,
+        Err(problem) => return (Vec::new(), vec![problem]),
+    };
+    let steps: Vec<_> = yaml::action_steps(CI_WORKFLOW, &document)
+        .into_iter()
+        .filter(|step| step.action == SETUP_SHELLCHECK)
+        .collect();
+    if steps.is_empty() {
+        return (
+            Vec::new(),
+            vec![Problem::at(
+                CI_WORKFLOW,
+                format!("has no {SETUP_SHELLCHECK} step"),
+            )],
+        );
+    }
+    let mut values = Vec::new();
+    let mut problems = Vec::new();
+    for step in steps {
+        match step.with.get("version") {
+            Some(version) => values.push(PinValue::new(
+                version.strip_prefix('v').unwrap_or(version),
+                CI_WORKFLOW,
+            )),
+            None => problems.push(Problem::at(
+                CI_WORKFLOW,
+                format!("a {SETUP_SHELLCHECK} step sets no version"),
             )),
         }
     }
@@ -368,13 +405,12 @@ fn pin_problems(edit: Edit) -> Vec<Problem> {
             &[],
         ));
     }
+    let (shellcheck, missing) = shellcheck_versions(edit);
+    problems.extend(missing);
     problems.extend(one_value(
         "ShellCheck",
-        &[
-            source(edit, PRE_COMMIT, SHELLCHECK_HOOK),
-            source(edit, CI_WORKFLOW, SHELLCHECK_ACTION),
-        ],
-        &[],
+        &[source(edit, PRE_COMMIT, SHELLCHECK_HOOK)],
+        &shellcheck,
     ));
     problems
 }
@@ -648,6 +684,60 @@ fn tool_pin_rules_refuse_each_edit() {
             1,
         ),
     ]);
+}
+
+/// The negative control of the `ShellCheck` pin, on the real ci.yaml: only the second
+/// setup-shellcheck step changed to another release, with its `sha256` input before its
+/// `version`, is one problem; so is that step without a `version`.
+#[test]
+fn every_shellcheck_step_is_read() {
+    let ci = meta::repo().read(CI_WORKFLOW);
+    let step = format!("{SETUP_SHELLCHECK}@");
+    let second = ci.match_indices(&step).nth(1).map_or_else(
+        || panic!("{CI_WORKFLOW} has fewer than two {SETUP_SHELLCHECK} steps"),
+        |(at, _)| at,
+    );
+    let version = repo_meta::pattern(r"(?m)^([ \t]+)version:[ \t]*\S+\n");
+    let found = version
+        .captures_at(&ci, second)
+        .unwrap_or_else(|| panic!("the second {SETUP_SHELLCHECK} step sets no version"));
+    let (whole, indent) = (found.get(0).map_or(0..0, |whole| whole.range()), &found[1]);
+    for (name, input, want) in [
+        (
+            "another release, sha256 first",
+            format!(
+                "{indent}sha256: {}\n{indent}version: v9.0.0\n",
+                "0".repeat(64)
+            ),
+            "ShellCheck is not one value",
+        ),
+        (
+            "no version",
+            format!("{indent}sha256: {}\n", "0".repeat(64)),
+            "sets no version",
+        ),
+    ] {
+        let mut broken = ci.clone();
+        broken.replace_range(whole.clone(), &input);
+        assert_eq!(
+            broken[..second],
+            ci[..second],
+            "{name}: the first step changed"
+        );
+        let problems = pin_problems(&|path, content| {
+            if path == CI_WORKFLOW {
+                broken.clone()
+            } else {
+                content
+            }
+        });
+        assert_eq!(problems.len(), 1, "{name}: {}", report(&problems));
+        assert!(
+            problems[0].message.contains(want),
+            "{name}: {}",
+            report(&problems)
+        );
+    }
 }
 
 /// Whether `node` or anything in it has a Trivy version key (`trivy-version`, `TRIVY_VERSION`),

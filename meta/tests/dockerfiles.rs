@@ -207,9 +207,20 @@ fn users(stage: &Stage) -> Vec<String> {
         .collect()
 }
 
+/// The HEALTHCHECK instructions of `stage`, as [`Stage::joined`] writes them.
+fn health_checks(stage: &Stage) -> Vec<String> {
+    stage
+        .joined()
+        .lines()
+        .filter(|joined| joined.starts_with("HEALTHCHECK "))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// What is wrong with the posture of the shipped stages: no shipped stage runs, fetches or sets a
-/// shell; the base sets the user, the port, the health check and the entrypoint, so both targets
-/// run them; the runtime target carries exactly the OCI labels.
+/// shell; the base sets the user, the port, the one health check and the entrypoint, and no target
+/// overrides the user or the health check, so both targets run them; the runtime target carries
+/// exactly the OCI labels.
 fn posture_problems(stages: &[Stage]) -> Vec<Problem> {
     let mut problems = Vec::new();
     for &name in SHIPPED_STAGES {
@@ -263,6 +274,15 @@ fn posture_problems(stages: &[Stage]) -> Vec<Problem> {
                 format!("stage {name:?} sets {users:?}, overriding the base's {USER}"),
             ));
         }
+        if let Ok(stage) = named(stages, name)
+            && let checks = health_checks(stage)
+            && !checks.is_empty()
+        {
+            problems.push(Problem::at(
+                SHIPPED_DOCKERFILE,
+                format!("stage {name:?} sets {checks:?}, overriding the base's health check"),
+            ));
+        }
     }
     match named(stages, "base") {
         Ok(stage) => {
@@ -281,13 +301,15 @@ fn posture_problems(stages: &[Stage]) -> Vec<Problem> {
                     ));
                 }
             }
-            let probes = stage.joined().lines().any(|joined| {
-                joined.starts_with("HEALTHCHECK ") && joined.ends_with(HEALTHCHECK_CMD)
-            });
+            let checks = health_checks(stage);
+            let probes = matches!(checks.as_slice(), [check] if check.ends_with(HEALTHCHECK_CMD));
             if !probes {
                 problems.push(Problem::at(
                     SHIPPED_DOCKERFILE,
-                    format!("stage \"base\" has no HEALTHCHECK that runs {HEALTHCHECK_CMD}"),
+                    format!(
+                        "stage \"base\" sets the health checks {checks:?}, want exactly one that \
+                         runs {HEALTHCHECK_CMD}"
+                    ),
                 ));
             }
         }
@@ -557,13 +579,29 @@ fn parse_rejects_what_the_assertions_must_not_miss() {
     );
 }
 
-/// What is wrong with the ignore file `content`: each of [`IGNORED`] must be one of its lines.
+/// What is wrong with the ignore file `content`: each of [`IGNORED`] must be one of its lines,
+/// and no line may be an exception (`!pattern`). The last matching line wins, so an exception
+/// after an entry (`!.env`, `!.env.example`) would put back into the context what the entry
+/// keeps out, with the entry still there; none is needed, so none is allowed.
 fn dockerignore_problems(content: &str) -> Vec<Problem> {
-    IGNORED
+    let mut problems: Vec<Problem> = IGNORED
         .iter()
         .filter(|&&entry| !content.lines().any(|line| line.trim() == entry))
         .map(|entry| Problem::at(DOCKERIGNORE, format!("does not exclude {entry}")))
-        .collect()
+        .collect();
+    problems.extend(
+        content
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with('!'))
+            .map(|line| {
+                Problem::at(
+                    DOCKERIGNORE,
+                    format!("re-includes {line:?}, which may undo an exclusion"),
+                )
+            }),
+    );
+    problems
 }
 
 /// Go: `TestDockerignoreIsAtTheContextRoot`. Every build sends the repository root (docker.mk's
@@ -614,6 +652,19 @@ fn dockerignore_rule_refuses_each_dropped_entry() {
         assert_ne!(broken, ignore, "{line:?} is not a line of {DOCKERIGNORE}");
         let problems = dockerignore_problems(&broken);
         assert_eq!(problems.len(), 1, "{entry}: {}", report(&problems));
+    }
+}
+
+/// A negative control of the ignore rule: an exception appended to the real file, with every
+/// required entry still a line, is one problem.
+#[test]
+fn dockerignore_rule_refuses_a_re_inclusion() {
+    let ignore = meta::repo().read(DOCKERIGNORE);
+    assert!(dockerignore_problems(&ignore).is_empty());
+    for exception in ["!.env", "!.env.example", "!target/release"] {
+        let broken = format!("{ignore}{exception}\n");
+        let problems = dockerignore_problems(&broken);
+        assert_eq!(problems.len(), 1, "{exception}: {}", report(&problems));
     }
 }
 
@@ -723,6 +774,21 @@ fn posture_rules_refuse_each_edit() {
         (
             "root after the user in the base",
             edit(USER, &format!("{USER}\nUSER 0:0")),
+        ),
+        (
+            "no health check in the prebuilt target",
+            edit("COPY --from=dist", "HEALTHCHECK NONE\nCOPY --from=dist"),
+        ),
+        (
+            "another health check in the runtime target",
+            edit(
+                "COPY --from=build /out/gotilert",
+                "HEALTHCHECK CMD [\"/bin/true\"]\nCOPY --from=build /out/gotilert",
+            ),
+        ),
+        (
+            "no health check after the probe in the base",
+            edit(ENTRYPOINT, &format!("HEALTHCHECK NONE\n{ENTRYPOINT}")),
         ),
     ] {
         let problems = stage_problems(&broken);
