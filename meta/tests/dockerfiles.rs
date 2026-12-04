@@ -207,6 +207,16 @@ fn users(stage: &Stage) -> Vec<String> {
         .collect()
 }
 
+/// The ENTRYPOINT instructions of `stage`, as [`Stage::joined`] writes them.
+fn entrypoints(stage: &Stage) -> Vec<String> {
+    stage
+        .joined()
+        .lines()
+        .filter(|joined| joined.starts_with("ENTRYPOINT "))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The HEALTHCHECK instructions of `stage`, as [`Stage::joined`] writes them.
 fn health_checks(stage: &Stage) -> Vec<String> {
     stage
@@ -217,9 +227,44 @@ fn health_checks(stage: &Stage) -> Vec<String> {
         .collect()
 }
 
+/// What the targets set that would override the base's user, health check or entrypoint.
+fn target_override_problems(stages: &[Stage]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    for name in ["prebuilt", "runtime"] {
+        if let Ok(stage) = named(stages, name)
+            && let users = users(stage)
+            && !users.is_empty()
+        {
+            problems.push(Problem::at(
+                SHIPPED_DOCKERFILE,
+                format!("stage {name:?} sets {users:?}, overriding the base's {USER}"),
+            ));
+        }
+        if let Ok(stage) = named(stages, name)
+            && let checks = health_checks(stage)
+            && !checks.is_empty()
+        {
+            problems.push(Problem::at(
+                SHIPPED_DOCKERFILE,
+                format!("stage {name:?} sets {checks:?}, overriding the base's health check"),
+            ));
+        }
+        if let Ok(stage) = named(stages, name)
+            && let entrypoints = entrypoints(stage)
+            && !entrypoints.is_empty()
+        {
+            problems.push(Problem::at(
+                SHIPPED_DOCKERFILE,
+                format!("stage {name:?} sets {entrypoints:?}, overriding the base's {ENTRYPOINT}"),
+            ));
+        }
+    }
+    problems
+}
+
 /// What is wrong with the posture of the shipped stages: no shipped stage runs, fetches or sets a
-/// shell; the base sets the user, the port, the one health check and the entrypoint, and no target
-/// overrides the user or the health check, so both targets run them; the runtime target carries
+/// shell; the base sets the user, the port, the one health check and the one entrypoint, and no
+/// target overrides the user, the health check or the entrypoint, so both targets run them; the runtime target carries
 /// exactly the OCI labels.
 fn posture_problems(stages: &[Stage]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -264,26 +309,7 @@ fn posture_problems(stages: &[Stage]) -> Vec<Problem> {
             ));
         }
     }
-    for name in ["prebuilt", "runtime"] {
-        if let Ok(stage) = named(stages, name)
-            && let users = users(stage)
-            && !users.is_empty()
-        {
-            problems.push(Problem::at(
-                SHIPPED_DOCKERFILE,
-                format!("stage {name:?} sets {users:?}, overriding the base's {USER}"),
-            ));
-        }
-        if let Ok(stage) = named(stages, name)
-            && let checks = health_checks(stage)
-            && !checks.is_empty()
-        {
-            problems.push(Problem::at(
-                SHIPPED_DOCKERFILE,
-                format!("stage {name:?} sets {checks:?}, overriding the base's health check"),
-            ));
-        }
-    }
+    problems.extend(target_override_problems(stages));
     match named(stages, "base") {
         Ok(stage) => {
             let users = users(stage);
@@ -293,13 +319,21 @@ fn posture_problems(stages: &[Stage]) -> Vec<Problem> {
                     format!("stage \"base\" sets the users {users:?}, want exactly {USER}"),
                 ));
             }
-            for line in [ENTRYPOINT, EXPOSE] {
-                if !runs(stage, line) {
-                    problems.push(Problem::at(
-                        SHIPPED_DOCKERFILE,
-                        format!("stage \"base\" does not set {line}"),
-                    ));
-                }
+            if !runs(stage, EXPOSE) {
+                problems.push(Problem::at(
+                    SHIPPED_DOCKERFILE,
+                    format!("stage \"base\" does not set {EXPOSE}"),
+                ));
+            }
+            let entrypoints = entrypoints(stage);
+            if entrypoints != [ENTRYPOINT] {
+                problems.push(Problem::at(
+                    SHIPPED_DOCKERFILE,
+                    format!(
+                        "stage \"base\" sets the entrypoints {entrypoints:?}, want exactly \
+                         {ENTRYPOINT}"
+                    ),
+                ));
             }
             let checks = health_checks(stage);
             let probes = matches!(checks.as_slice(), [check] if check.ends_with(HEALTHCHECK_CMD));
@@ -375,6 +409,9 @@ fn frontend_rule_refuses_each_edit() {
 /// The description label's line as both targets write it, up to the next label.
 const DESCRIPTION_LINE: &str = "\torg.opencontainers.image.description=\"Gotify-compatible gateway that \
                                 forwards notifications to Alertmanager\" \\\n\t";
+
+/// An entrypoint that is not the gateway's, for the negative controls.
+const MISSING_ENTRYPOINT: &str = r#"ENTRYPOINT ["/missing"]"#;
 
 /// The created label's line as both targets write it.
 const CREATED: &str = "\torg.opencontainers.image.created=\"${DATE}\" \\\n";
@@ -466,6 +503,7 @@ fn stage_rules_refuse_each_edit() {
             edit(ENTRYPOINT, r#"CMD ["/usr/local/bin/gotilert"]"#),
         ),
     ] {
+        assert_ne!(broken, content, "{name}: the edit changed nothing");
         let problems = stage_problems(&broken);
         assert_eq!(problems.len(), 1, "{name}: {}", report(&problems));
     }
@@ -474,6 +512,46 @@ fn stage_rules_refuse_each_edit() {
     // binary, which no stage holds any more.
     let problems = stage_problems(&edit("AS runtime", "AS final"));
     assert_eq!(problems.len(), 3, "a renamed stage: {}", report(&problems));
+}
+
+/// The negative control of the entrypoint rule, on copies of the real Dockerfile: the base without
+/// its entrypoint or with a second one, and an entrypoint in either target that would override the
+/// base's; each edit changes the file and is exactly one problem.
+#[test]
+fn entrypoint_rules_refuse_each_edit() {
+    let content = shipped();
+    let edit = |from: &str, to: &str| edited(&content, from, to);
+    let after_binary = |copy: &str| edit(copy, &format!("{copy}\n{MISSING_ENTRYPOINT}"));
+    for (name, broken) in [
+        (
+            "the base entrypoint removed",
+            edit(&format!("{ENTRYPOINT}\n"), ""),
+        ),
+        (
+            "a second base entrypoint",
+            edit(
+                &format!("{ENTRYPOINT}\n"),
+                &format!("{ENTRYPOINT}\n{MISSING_ENTRYPOINT}\n"),
+            ),
+        ),
+        (
+            "an entrypoint in the prebuilt target",
+            after_binary(BINARIES[0].1),
+        ),
+        (
+            "an entrypoint in the runtime target",
+            after_binary(BINARIES[1].1),
+        ),
+    ] {
+        assert_ne!(broken, content, "{name}: the edit changed nothing");
+        let problems = stage_problems(&broken);
+        assert_eq!(problems.len(), 1, "{name}: {}", report(&problems));
+        assert!(
+            problems[0].message.contains("ENTRYPOINT"),
+            "{name}: {}",
+            report(&problems)
+        );
+    }
 }
 
 /// Go: `TestParseRejectsWhatTheAssertionsMustNotMiss`, the negative control for the reader: each

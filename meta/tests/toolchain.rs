@@ -31,9 +31,9 @@
 //!
 //! The Makefile is the one record of the zig, cargo-zigbuild and `rust-std` pins and their archive
 //! digests (make-common's `rust-release.mk` reads them): the Dockerfile's build stage carries
-//! copies of the versions and digests, checked against it. CI and the release pass only the
-//! versions to gh-composite-actions' setup-zigbuild, checked against it too; that action checks the
-//! archives against its own default digests, which no test here compares.
+//! copies of the versions and digests, checked against it. CI and the release pass the versions
+//! and the `x86_64` archive digests (the ones a runner downloads) to gh-composite-actions'
+//! setup-zigbuild, each written out and checked against it too.
 
 use repo_meta::toolchain::{
     PinSource, PinValue, make_value, one_value, rust_release, toolchain_targets,
@@ -182,6 +182,8 @@ const ZIGBUILD_ARMS: [(&str, &str); 2] = [
         "zigbuild_asset=aarch64-unknown-linux-gnu; zigbuild_sha256=",
     ),
 ];
+/// The cargo-zigbuild archive setup-zigbuild downloads on the `x86_64` runners.
+const ZIGBUILD_RUNNER: &str = "x86_64-unknown-linux-musl";
 /// The musl standard libraries' targets, likewise.
 const STD_ARMS: [(&str, &str); 2] = [
     (
@@ -297,19 +299,22 @@ fn shellcheck_versions(edit: Edit) -> (Vec<PinValue>, Vec<Problem>) {
     (values, problems)
 }
 
-/// One value of `what` across `sources` and the setup-zigbuild `input` of CI and the release.
+/// One value of `what` across `sources` and the setup-zigbuild `input` of CI and the release, if
+/// any.
 fn with_zigbuild_inputs(
     edit: Edit,
     what: &str,
     sources: &[PinSource],
-    input: &str,
+    input: Option<&str>,
 ) -> Vec<Problem> {
     let mut values = Vec::new();
     let mut problems = Vec::new();
-    for file in [CI_WORKFLOW, RELEASE_WORKFLOW] {
-        let (found, missing) = zigbuild_inputs(edit, file, input);
-        values.extend(found);
-        problems.extend(missing);
+    if let Some(input) = input {
+        for file in [CI_WORKFLOW, RELEASE_WORKFLOW] {
+            let (found, missing) = zigbuild_inputs(edit, file, input);
+            values.extend(found);
+            problems.extend(missing);
+        }
     }
     problems.extend(one_value(what, sources, &values));
     problems
@@ -357,7 +362,7 @@ fn pin_problems(edit: Edit) -> Vec<Problem> {
             release_pin(edit, "RUST_RELEASE_ZIG_VERSION"),
             source(edit, DOCKERFILE, ZIG_DOCKERFILE),
         ],
-        "zig-version",
+        Some("zig-version"),
     ));
     problems.extend(with_zigbuild_inputs(
         edit,
@@ -366,10 +371,12 @@ fn pin_problems(edit: Edit) -> Vec<Problem> {
             release_pin(edit, "RUST_RELEASE_CARGO_ZIGBUILD_VERSION"),
             source(edit, DOCKERFILE, ZIGBUILD_DOCKERFILE),
         ],
-        "cargo-zigbuild-version",
+        Some("cargo-zigbuild-version"),
     ));
-    for arch in ["x86_64", "aarch64"] {
-        problems.extend(one_value(
+    // setup-zigbuild downloads the x86_64 archives, so its digests are those.
+    for (arch, input) in [("x86_64", Some("zig-sha256")), ("aarch64", None)] {
+        problems.extend(with_zigbuild_inputs(
+            edit,
             &format!("the zig {arch} digest"),
             &[
                 release_pin(edit, &format!("RUST_RELEASE_ZIG_SHA256_{arch}")),
@@ -379,11 +386,12 @@ fn pin_problems(edit: Edit) -> Vec<Problem> {
                     &format!("zig_arch={arch}; zig_sha256=([0-9a-f]{{64}})"),
                 ),
             ],
-            &[],
+            input,
         ));
     }
     for (target, arm) in ZIGBUILD_ARMS {
-        problems.extend(one_value(
+        problems.extend(with_zigbuild_inputs(
+            edit,
             &format!("the cargo-zigbuild digest for {target}"),
             &[
                 release_pin(
@@ -392,7 +400,7 @@ fn pin_problems(edit: Edit) -> Vec<Problem> {
                 ),
                 PinSource::new(DOCKERFILE, &dockerfile, &format!("{arm}([0-9a-f]{{64}})")),
             ],
-            &[],
+            (target == ZIGBUILD_RUNNER).then_some("cargo-zigbuild-sha256"),
         ));
     }
     for (target, arm) in STD_ARMS {
@@ -788,6 +796,78 @@ fn workflow_tool_versions_are_compared_whole() {
             1,
         ),
     ]);
+}
+
+/// The negative control of the setup-zigbuild digests, on the real files: another digest in one
+/// workflow's step is one problem, whichever input, and so is a step that no longer sets one.
+#[test]
+fn workflow_zigbuild_digests_are_compared() {
+    // The one `input` line of the setup-zigbuild step of `file`.
+    let input_line = |file: &str, input: &str| {
+        let content = meta::repo().read(file);
+        let lines: Vec<&str> = content
+            .lines()
+            .filter(|line| line.trim_start().starts_with(&format!("{input}: ")))
+            .collect();
+        let [line] = lines.as_slice() else {
+            panic!("{file} sets {input} {} times", lines.len())
+        };
+        format!("{line}\n")
+    };
+    // The line with its digest's last hex digit changed.
+    let other = |line: &str| {
+        let digest = line.trim_end();
+        let last = if digest.ends_with('0') { '1' } else { '0' };
+        format!("{}{last}\n", &digest[..digest.len() - 1])
+    };
+    let ci_zig = input_line(CI_WORKFLOW, "zig-sha256");
+    let release_zigbuild = input_line(RELEASE_WORKFLOW, "cargo-zigbuild-sha256");
+    for (name, file, from, to, want) in [
+        (
+            "another zig digest in CI",
+            CI_WORKFLOW,
+            ci_zig.clone(),
+            other(&ci_zig),
+            "the zig x86_64 digest is not one value",
+        ),
+        (
+            "another cargo-zigbuild digest in the release",
+            RELEASE_WORKFLOW,
+            release_zigbuild.clone(),
+            other(&release_zigbuild),
+            "the cargo-zigbuild digest for x86_64-unknown-linux-musl is not one value",
+        ),
+        (
+            "no zig digest in CI",
+            CI_WORKFLOW,
+            ci_zig.clone(),
+            String::new(),
+            "step sets no zig-sha256",
+        ),
+        (
+            "no cargo-zigbuild digest in the release",
+            RELEASE_WORKFLOW,
+            release_zigbuild.clone(),
+            String::new(),
+            "step sets no cargo-zigbuild-sha256",
+        ),
+    ] {
+        let problems = pin_problems(&|path, content| {
+            if path == file {
+                let broken = edited(&content, &from, &to);
+                assert_ne!(broken, content, "{name}: the edit changed nothing");
+                broken
+            } else {
+                content
+            }
+        });
+        assert_eq!(problems.len(), 1, "{name}: {}", report(&problems));
+        assert!(
+            problems[0].message.contains(want),
+            "{name}: {}",
+            report(&problems)
+        );
+    }
 }
 
 /// The Trivy pins under .github, one problem per file that writes one: in its text, or among the

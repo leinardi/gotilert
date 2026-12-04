@@ -24,8 +24,9 @@
 
 //! `scripts/check-license-headers.sh`, the always-run `check-license-headers` hook: the repository
 //! passes it, and in scratch repositories it accepts each governed kind of file with the MIT header
-//! and refuses it without, with another holder, another licence or the header past its window,
-//! while the make-common files, untracked files and ungoverned kinds stay out of it. The Rust port
+//! and refuses a copy of a real file of each kind without it, with another holder, another licence
+//! or the header past its window, while the make-common files, untracked files and ungoverned kinds
+//! stay out of it. The Rust port
 //! of `test/licenseheaders/licenseheaders_test.go`.
 
 use std::path::Path;
@@ -143,7 +144,9 @@ fn the_repository_has_its_headers() {
     );
 }
 
-/// Go: `TestHeaderCases`, with Rust files where the Go test had Go files.
+/// Go: `TestHeaderCases`, with Rust files where the Go test had Go files: the accepted headers.
+/// The refusals are [`real_files_with_a_broken_header_are_refused`]'s, on the repository's own
+/// files.
 #[test]
 fn header_cases() {
     let rust = format!("{}\nfn main() {{}}\n", block(NOTICE));
@@ -155,11 +158,6 @@ fn header_cases() {
             true,
         ),
         (
-            "a Rust file without a header",
-            vec![("src/x.rs", "fn main() {}\n".to_owned())],
-            false,
-        ),
-        (
             "a year range",
             vec![(
                 "src/x.rs",
@@ -167,31 +165,11 @@ fn header_cases() {
             )],
             true,
         ),
-        (
-            "another copyright holder",
-            vec![(
-                "src/x.rs",
-                headed((COPYRIGHT_LINE, "Copyright (c) 2026 Someone Else")),
-            )],
-            false,
-        ),
-        (
-            "a copyright with no year",
-            vec![(
-                "src/x.rs",
-                headed((COPYRIGHT_LINE, "Copyright (c) Roberto Leinardi")),
-            )],
-            false,
-        ),
-        (
-            "another licence's notice",
-            vec![("src/x.rs", headed((0, "Apache License")))],
-            false,
-        ),
     ]);
 }
 
-/// Go: `TestHeaderCases`, the other governed kinds and the files the script leaves alone.
+/// Go: `TestHeaderCases`, the other governed kinds with the header and the files the script
+/// leaves alone.
 #[test]
 fn header_cases_by_kind() {
     let rust = format!("{}\nfn main() {{}}\n", block(NOTICE));
@@ -206,11 +184,6 @@ fn header_cases_by_kind() {
             true,
         ),
         (
-            "a shell script without a header",
-            vec![("scripts/a.sh", "#!/usr/bin/env bash\necho\n".to_owned())],
-            false,
-        ),
-        (
             "a Dockerfile with the header",
             vec![(
                 "deployments/docker/Dockerfile",
@@ -222,34 +195,14 @@ fn header_cases_by_kind() {
             true,
         ),
         (
-            "a Dockerfile without a header",
-            vec![("deployments/docker/Dockerfile", "FROM scratch\n".to_owned())],
-            false,
-        ),
-        (
             "a local make fragment with the header",
             vec![(".mk/local.mk", format!("{}x:\n", hash(NOTICE)))],
             true,
         ),
         (
-            "a local make fragment without",
-            vec![(".mk/local.mk", "x:\n".to_owned())],
-            false,
-        ),
-        (
-            "a Makefile without a header",
-            vec![("Makefile", MAKEFILE.to_owned())],
-            false,
-        ),
-        (
             "the header ending on the window's last line",
             vec![("src/x.rs", filler(14))],
             true,
-        ),
-        (
-            "the header ending past the window",
-            vec![("src/x.rs", filler(15))],
-            false,
         ),
         (
             "an untracked file without a header",
@@ -278,4 +231,120 @@ fn header_cases_by_kind() {
             true,
         ),
     ]);
+}
+/// One real file of each governed kind: a Rust source, a shell script, the Dockerfile, the
+/// Makefile and a repo-local make fragment.
+const REAL_FILES: &[&str] = &[
+    "src/main.rs",
+    "scripts/check-license-headers.sh",
+    "deployments/docker/Dockerfile",
+    "Makefile",
+    ".mk/verify.mk",
+];
+
+/// How many leading lines the script reads the header in.
+const HEADER_WINDOW: usize = 30;
+/// The repository's Makefile, which the script reads `MK_COMMON_FILES` from.
+const REAL_MAKEFILE: &str = "Makefile";
+
+/// `content` with the lines from its notice's first ("MIT License") to its last ("SOFTWARE.")
+/// removed, the comment markers around them left as they are.
+fn without_notice(content: &str) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let text = |line: &str| {
+        line.trim_start()
+            .trim_start_matches(['#', '*'])
+            .trim()
+            .to_owned()
+    };
+    let start = lines
+        .iter()
+        .position(|line| text(line) == NOTICE[0])
+        .unwrap_or_else(|| panic!("no {:?} line", NOTICE[0]));
+    let end = start
+        + lines[start..]
+            .iter()
+            .position(|line| text(line) == NOTICE[NOTICE.len() - 1])
+            .unwrap_or_else(|| panic!("no {:?} line", NOTICE[NOTICE.len() - 1]));
+    let mut kept: Vec<&str> = lines[..start].to_vec();
+    kept.extend(&lines[end + 1..]);
+    format!("{}\n", kept.join("\n"))
+}
+
+/// `content` with its first match of `pattern` replaced by `to`.
+fn replaced(content: &str, pattern: &str, to: &str) -> String {
+    repo_meta::pattern(pattern)
+        .replacen(content, 1, to)
+        .into_owned()
+}
+
+/// The line the notice's last required line ("THE SOFTWARE IS PROVIDED ...") is on, from 1.
+fn last_required_line(content: &str) -> usize {
+    content
+        .lines()
+        .position(|line| line.contains(NOTICE[14]))
+        .unwrap_or_else(|| panic!("no {:?} line", NOTICE[14]))
+        + 1
+}
+
+/// The negative controls, on scratch copies of one real file of each governed kind: the copy as it
+/// is passes, and with its notice removed, the copyright of another holder or with no year,
+/// another licence's notice, or the notice pushed one line past the window, it is refused.
+#[test]
+fn real_files_with_a_broken_header_are_refused() {
+    let repo = meta::repo();
+    let makefile = repo.read(REAL_MAKEFILE);
+    for &file in REAL_FILES {
+        let content = repo.read(file);
+        // Prepended lines push the notice down; a shebang or a syntax directive keeps its place.
+        let keeps_first = content.starts_with("#!") || content.starts_with("# syntax=");
+        let filler = if Path::new(file)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("rs"))
+        {
+            "// filler\n"
+        } else {
+            "# filler\n"
+        };
+        let pushed = |lines: usize| {
+            let filler = filler.repeat(lines);
+            match content.split_once('\n') {
+                Some((first, rest)) if keeps_first => format!("{first}\n{filler}{rest}"),
+                _ => format!("{filler}{content}"),
+            }
+        };
+        let room = HEADER_WINDOW - last_required_line(&content);
+        let copyright = r"Copyright \(c\) [0-9]{4}(-[0-9]{4})? Roberto Leinardi";
+        for (case, copy, pass) in [
+            ("as it is", content.clone(), true),
+            ("on the window's last line", pushed(room), true),
+            ("without its notice", without_notice(&content), false),
+            (
+                "of another holder",
+                replaced(&content, copyright, "Copyright (c) 2026 Someone Else"),
+                false,
+            ),
+            (
+                "with no year",
+                replaced(&content, copyright, "Copyright (c) Roberto Leinardi"),
+                false,
+            ),
+            (
+                "under another licence",
+                replaced(&content, r"(?m)MIT License$", "Apache License"),
+                false,
+            ),
+            ("past the window", pushed(room + 1), false),
+        ] {
+            if case != "as it is" {
+                assert_ne!(copy, content, "{file} {case}: the edit changed nothing");
+            }
+            let mut files = vec![(file, copy)];
+            if file != REAL_MAKEFILE {
+                files.push((REAL_MAKEFILE, makefile.clone()));
+            }
+            let (passed, output) = check(&files);
+            assert_eq!(passed, pass, "{file} {case}:\n{output}");
+        }
+    }
 }

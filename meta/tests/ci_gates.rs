@@ -548,14 +548,69 @@ fn an_aggregator_that_exits_0_on_failure_is_refused() {
     );
 }
 
+/// The gh-composite-actions commit whose `require-ci-green` defaults this file was checked against
+/// (its action.yaml): `accepted-events` defaults to `push`, and a bare entry means that event on
+/// `default-branch`, itself defaulting to the repository's default branch. A gate pinned at another
+/// commit must set `accepted-events` explicitly until this is re-checked.
+const REQUIRE_CI_GREEN_CHECKED: &str = "addc113a34e0a96ca2e08218380fdecad2fdd230";
+/// The default branch, the one CI's push run must be on.
+const DEFAULT_BRANCH: &str = "main";
+
+/// Whether a `continue-on-error` value can let a failure pass: anything but absent or false.
+fn tolerates_failure(value: &Value) -> bool {
+    !matches!(value, Value::Null | Value::Bool(false))
+        && value.as_str().is_none_or(|text| text.trim() != "false")
+}
+
+/// What is wrong with the run triggers a `require-ci-green` `step` accepts: the effective
+/// `accepted-events` (the pinned action's default `push` when omitted) must hold only a push to
+/// [`DEFAULT_BRANCH`], bare (`push`, with `default-branch` unset or that branch) or explicit
+/// (`push:main`), so only CI's push run on main can stand for the commit.
+fn accepted_event_problems(step: &Value) -> Vec<String> {
+    let reference = step["uses"]
+        .as_str()
+        .and_then(|uses| uses.split_once('@'))
+        .map_or("", |(_, reference)| reference);
+    let accepted = &step["with"]["accepted-events"];
+    let accepted = if !accepted.is_null() {
+        yaml::scalar_text(accepted)
+    } else if reference == REQUIRE_CI_GREEN_CHECKED {
+        "push".to_owned()
+    } else {
+        return vec![format!(
+            "release.yaml's require-ci-green@{reference} sets no accepted-events, and its \
+             default was checked at {REQUIRE_CI_GREEN_CHECKED} only"
+        )];
+    };
+    let bare_branch = &step["with"]["default-branch"];
+    let bare_branch = if bare_branch.is_null() {
+        DEFAULT_BRANCH.to_owned()
+    } else {
+        yaml::scalar_text(bare_branch)
+    };
+    let entries: Vec<&str> = accepted.split_whitespace().collect();
+    let pushes_to_main = |entry: &&str| match entry.split_once(':') {
+        None => *entry == "push" && bare_branch == DEFAULT_BRANCH,
+        Some((event, branch)) => event == "push" && branch == DEFAULT_BRANCH,
+    };
+    if entries.is_empty() || !entries.iter().all(pushes_to_main) {
+        return vec![format!(
+            "release.yaml's require-ci-green accepts {accepted:?} with default-branch \
+             {bare_branch:?}, want only a push to {DEFAULT_BRANCH}"
+        )];
+    }
+    Vec::new()
+}
+
 /// What is wrong with the `require-ci-green` steps of `release`: each must name a workflow that
 /// exists here and a job in it, the action's defaults (.github/workflows/ci.yaml, ci-result)
 /// included, and that pair must be ci.yaml's ci-result, the one check that stands for every gate;
-/// and there must be at least one.
+/// neither the step nor its job may continue on error, and the step accepts only CI's push run on
+/// main; and there must be at least one.
 fn release_gate_problems(release: &Value) -> Vec<String> {
     let mut problems = Vec::new();
     let mut gates = 0;
-    for (_, job) in release["jobs"]
+    for (name, job) in release["jobs"]
         .as_object()
         .unwrap_or_else(|| panic!("release.yaml has no jobs"))
     {
@@ -567,6 +622,20 @@ fn release_gate_problems(release: &Value) -> Vec<String> {
                 continue;
             }
             gates += 1;
+            if tolerates_failure(&job["continue-on-error"]) {
+                problems.push(format!(
+                    "release.yaml's {name} job, which holds a require-ci-green step, has \
+                     continue-on-error {}",
+                    job["continue-on-error"]
+                ));
+            }
+            if tolerates_failure(&step["continue-on-error"]) {
+                problems.push(format!(
+                    "release.yaml's require-ci-green step in {name} has continue-on-error {}",
+                    step["continue-on-error"]
+                ));
+            }
+            problems.extend(accepted_event_problems(step));
             let workflow = step["with"]["workflow"].as_str().unwrap_or(CI_WORKFLOW);
             let name = step["with"]["job"].as_str().unwrap_or(GATES.result_job);
             if workflow != CI_WORKFLOW || name != GATES.result_job {
@@ -643,6 +712,153 @@ fn a_release_gate_on_another_job_is_refused() {
             "{problems:?}"
         );
     }
+}
+
+/// An edit of a `require-ci-green` step's job and of the step.
+type GateEdit<'edit> = &'edit dyn Fn(&mut Value, &mut Value);
+
+/// A copy of the real release.yaml with `edit` applied to each `require-ci-green` step and the job
+/// that holds it; the copy must differ from the real file, so the edit cannot silently change
+/// nothing. Returns the copy and how many steps were edited.
+fn edited_gates(edit: GateEdit) -> (Value, usize) {
+    let original = read_yaml(RELEASE_WORKFLOW);
+    let mut release = original.clone();
+    let mut edited = 0;
+    for (_, job) in release["jobs"]
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("release.yaml has no jobs"))
+    {
+        let gates: Vec<usize> = job["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, step)| {
+                step["uses"]
+                    .as_str()
+                    .is_some_and(|uses| uses.contains("/require-ci-green@"))
+            })
+            .map(|(at, _)| at)
+            .collect();
+        for at in gates {
+            let mut step = job["steps"][at].take();
+            edit(job, &mut step);
+            job["steps"][at] = step;
+            edited += 1;
+        }
+    }
+    assert!(edited > 0, "release.yaml has no require-ci-green step");
+    assert_ne!(release, original, "the edit changed nothing");
+    (release, edited)
+}
+
+/// The negative control of failure tolerance, on copies of the real release.yaml: the gate step,
+/// or its job, set to continue on error, as a boolean or as an expression.
+#[test]
+fn a_release_gate_that_tolerates_failure_is_refused() {
+    let cases: [(&str, GateEdit, &str); 3] = [
+        (
+            "the step",
+            &|_, step| step["continue-on-error"] = Value::Bool(true),
+            "require-ci-green step in ci-green has continue-on-error true",
+        ),
+        (
+            "the step, by expression",
+            &|_, step| step["continue-on-error"] = Value::String("${{ true }}".to_owned()),
+            "require-ci-green step in ci-green has continue-on-error",
+        ),
+        (
+            "the job",
+            &|job, _| job["continue-on-error"] = Value::Bool(true),
+            "ci-green job, which holds a require-ci-green step, has continue-on-error true",
+        ),
+    ];
+    for (name, edit, want) in cases {
+        let (release, edited) = edited_gates(edit);
+        let problems = release_gate_problems(&release);
+        assert_eq!(problems.len(), edited, "{name}: {problems:?}");
+        assert!(
+            problems.iter().all(|problem| problem.contains(want)),
+            "{name}: {problems:?}"
+        );
+    }
+}
+
+/// The negative control of the accepted events, on copies of the real release.yaml: a dispatch
+/// on main, a push alongside it, a push to another branch, and a bare push whose default branch is
+/// another; an omitted input is the pinned action's default, push, and passes.
+#[test]
+fn a_release_gate_on_another_event_is_refused() {
+    let accepting = |events: &'static str| {
+        move |_: &mut Value, step: &mut Value| {
+            step["with"]["accepted-events"] = Value::String(events.to_owned());
+        }
+    };
+    let cases: [(&str, GateEdit, bool); 7] = [
+        (
+            "a dispatch on main",
+            &accepting("workflow_dispatch:main"),
+            false,
+        ),
+        (
+            "a push or a dispatch",
+            &accepting("push workflow_dispatch:main"),
+            false,
+        ),
+        (
+            "a push to another branch",
+            &accepting("push:feature"),
+            false,
+        ),
+        ("no event", &accepting(" "), false),
+        (
+            "a bare push on another default branch",
+            &|_, step| step["with"]["default-branch"] = Value::String("develop".to_owned()),
+            false,
+        ),
+        ("a push to main, explicit", &accepting("push:main"), true),
+        (
+            "the default",
+            &|_, step| {
+                step["with"]
+                    .as_object_mut()
+                    .unwrap_or_else(|| panic!("a require-ci-green step has no with"))
+                    .remove("accepted-events")
+                    .unwrap_or_else(|| panic!("a require-ci-green step sets no accepted-events"));
+            },
+            true,
+        ),
+    ];
+    for (name, edit, pass) in cases {
+        let (release, edited) = edited_gates(edit);
+        let problems = release_gate_problems(&release);
+        let want = if pass { 0 } else { edited };
+        assert_eq!(problems.len(), want, "{name}: {problems:?}");
+        assert!(
+            problems
+                .iter()
+                .all(|problem| problem.contains("want only a push to main")),
+            "{name}: {problems:?}"
+        );
+    }
+
+    // At another commit of the action, whose default nobody checked, the omitted input is refused.
+    let (release, edited) = edited_gates(&|_, step| {
+        let uses = step["uses"].as_str().unwrap_or_default().to_owned();
+        step["uses"] = Value::String(uses.replace(REQUIRE_CI_GREEN_CHECKED, &"0".repeat(40)));
+        step["with"]
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("a require-ci-green step has no with"))
+            .remove("accepted-events");
+    });
+    let problems = release_gate_problems(&release);
+    assert_eq!(problems.len(), edited, "another commit: {problems:?}");
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem.contains("sets no accepted-events")),
+        "{problems:?}"
+    );
 }
 
 /// The release job, which publishes: it must wait for the CI gate.
