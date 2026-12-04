@@ -2,39 +2,48 @@
 
 ## Prerequisites
 
-- Go 1.26+
+- The Rust toolchain `rust-toolchain.toml` pins (rustup installs it on first use)
 - Docker, for building the container image
 - [`pre-commit`](https://pre-commit.com/): install the hooks once with `make pre-commit-install`. It
   installs both the `pre-commit` and the `commit-msg` hooks, so commit messages are checked when you
   commit, not when the release runs.
-- A Rust toolchain (`cargo`): pre-commit builds the Dockerfile linter,
-  [droast](https://github.com/immanuwell/dockerfile-roast), from source at its pinned rev.
-- [ShellCheck](https://github.com/koalaman/shellcheck) on PATH, at the release
-  `.github/actions/setup-shellcheck` pins: droast's required ShellCheck bridge runs it.
+- pre-commit builds the Dockerfile linter,
+  [droast](https://github.com/immanuwell/dockerfile-roast), and the link checker,
+  [lychee](https://github.com/lycheeverse/lychee), from source with that toolchain.
+- [ShellCheck](https://github.com/koalaman/shellcheck) on PATH, at the release CI's
+  `setup-shellcheck` steps pin (`.github/workflows/ci.yaml`): droast's required ShellCheck bridge
+  runs it.
+- [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (`cargo install --locked cargo-deny`): the
+  `cargo-deny` hook and `make audit-deps` run it.
+- [jq](https://jqlang.org/) on PATH: `meta/tests/ci_gates.rs` runs the `ci-result` aggregator's
+  own jq filter, so `make verify` fails without it.
 
 ## Building and testing
 
 ```bash
-make go-build      # static binary into ./dist/
-make go-test       # go test -race ./...
-make audit-deps    # govulncheck over every package, tests included (network required)
-make docker-build  # the container image, for the host's architecture
+make verify             # build, rustfmt, clippy, every test (meta-tests included) and rustdoc
+make rust-run           # run the gateway with examples/gotilert.yaml
+make audit-deps         # cargo-deny against the RustSec advisories (network required)
+make rust-zigbuild-install                          # once: the pinned zig and cargo-zigbuild
+export PATH="$PWD/target/zigbuild-tools/bin:$PATH"  # where rust-release-dist looks for them
+make rust-release-dist  # the static release binaries into dist/
+make image-build-test   # the image from those binaries, then scripts/image-test.sh on it
+make docker-build       # the image's default target, which compiles the binary itself
 ```
 
-The image is built on [Docker Hardened Images](https://docs.docker.com/dhi/), so `make docker-build`
-needs a `docker login dhi.io` first, with a Docker account that has access to them.
+The image is built on [Docker Hardened Images](https://docs.docker.com/dhi/), so the image targets
+need a `docker login dhi.io` first, with a Docker account that has access to them.
 
 ## Linting
 
 ```bash
-make check         # the full pre-commit suite on every file (golangci-lint, droast, markdownlint, shellcheck, ...)
+make check         # the full pre-commit suite on every file (clippy, droast, markdownlint, lychee, shellcheck, ...)
 make check-stage   # the same, on the staged files only
 ```
 
-CI runs the same hooks on every file (`pre-commit-all`), the tests and the vulnerability scan on
-every pull request and every push to `main` (`.github/workflows/ci.yaml`); `ci-result` is the one
-check that stands for all of them. `make verify-go` runs the build, the race tests, `go vet` and
-golangci-lint in one go.
+CI runs the same hooks on every file (`pre-commit-all`), the tests, cargo-deny and the image tests
+on every pull request and every push to `main` (`.github/workflows/ci.yaml`); `ci-result` is the one
+check that stands for all of them.
 
 ## Branches and pull requests
 
@@ -66,7 +75,7 @@ Mark breaking changes with `!` before the colon or a `BREAKING CHANGE: <descript
 The release version is derived from these types: since the last release, any `feat` makes the next
 release a minor, any `fix` a patch, and `!` or a `BREAKING CHANGE:` footer a major; `build`,
 `chore`, `ci`, `docs`, `perf`, `refactor`, `revert`, `style` and `test` bump nothing. See
-[`docs/release.md`](docs/release.md).
+[`docs/internal/release.md`](docs/internal/release.md).
 
 Pick the type by whether the change should ship, not by what kind of change it is. A performance
 improvement, a refactor or a revert that changes the shipped binary or image and that users should

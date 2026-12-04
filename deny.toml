@@ -1,0 +1,48 @@
+# cargo-deny: the dependency gate for the Rust workspace. `cargo deny check` runs every section;
+# `make audit-deps` runs the advisories section on its own, since it is the one that needs the
+# network to be current.
+
+[graph]
+all-features = true
+
+[advisories]
+# Every vulnerability and unsound advisory fails; "unmaintained" fails for direct and transitive
+# crates alike unless ignored here by advisory ID, with a reason. An ignore written as
+# `{ crate = "name" }` would only ignore yanked versions, so none is.
+version = 2
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+# Only the licences the Cargo.lock graph needs, each added by the change that brings in the crate
+# needing it. No webpki-roots (CDLA-Permissive-2.0): the Alertmanager client trusts the system pool
+# and the configured ca_file.
+allow = [
+    "MIT",
+    # The dual-licensed crates pick MIT; these are the ones that are Apache-2.0 (or under a
+    # conjunction with it) only, among them the rust-common crates' transitive graph.
+    "Apache-2.0",
+    "BSD-3-Clause",
+    # ring (Apache-2.0 AND ISC), rustls-webpki and untrusted, under the Alertmanager client's
+    # rustls.
+    "ISC",
+    # unicode-ident, (MIT OR Apache-2.0) AND Unicode-3.0: through proc-macro2 under serde_derive
+    # and thiserror-impl.
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# The shared crates (Cargo.toml [workspace.dependencies]), pinned by tag.
+allow-git = ["https://github.com/leinardi/rust-common"]

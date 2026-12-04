@@ -25,14 +25,11 @@
 ifndef MK_LOCAL_VERIFY_INCLUDED
 MK_LOCAL_VERIFY_INCLUDED := 1
 
-# Local snippet (NOT part of make-common): one command that runs every Go gate, for fast agent and
-# local feedback. go-lint is make-common's: the pinned golangci-lint, through its pre-commit hook.
-# The race tests include the meta-tests under test/.
-
-.PHONY: verify-go
-verify-go: go-build go-test go-vet go-lint ## Verify the Go code (build, race tests, vet, lint)
+# Local snippet (NOT part of make-common): one command that runs every check a change has to pass,
+# the way CI does. verify-rust lives in make-common's rust.mk (build, fmt, clippy, tests with the
+# meta crate, docs).
 
 .PHONY: verify
-verify: verify-go ## Verify everything
+verify: verify-rust ## Verify everything (build, fmt, clippy, tests, docs)
 
 endif  # MK_LOCAL_VERIFY_INCLUDED

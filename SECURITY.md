@@ -30,7 +30,7 @@ release is still worth reporting here if the weekly scheduled scan has not caugh
 
 - **App tokens are the only authentication.** Every `POST /message` must carry a configured app
   token (`X-Gotify-Key`, the `token` query parameter or `Authorization: Bearer`); a missing or
-  unknown token is rejected before the body is parsed. Tokens are secrets: they are never logged. A
+  unknown token is rejected before the body is read. Tokens are secrets: they are never logged. A
   token in the query string can still end up in a reverse proxy's access log, so prefer the header.
 - **No TLS of its own.** The HTTP server speaks plain HTTP and is meant for an internal network.
   Expose it only behind a reverse proxy that terminates TLS and adds rate limiting and access
@@ -38,14 +38,15 @@ release is still worth reporting here if the weekly scheduled scan has not caugh
 - **Unauthenticated endpoints.** `/healthz`, `/readyz` and `/metrics` have no authentication and are
   meant for an internal scrape network. Request metrics are labelled by route, never by the raw
   path, so a client cannot grow them without bound.
-- **Upstream TLS.** `tlsConfig.insecureSkipVerify` disables certificate verification towards
-  Alertmanager. It exists for self-signed homelab setups; with it on, anyone on the path to
+- **Upstream TLS.** `alertmanager.tls_config.insecure_skip_verify` disables certificate verification
+  towards Alertmanager. It exists for self-signed homelab setups; with it on, anyone on the path to
   Alertmanager can read and alter the forwarded alerts and the credentials sent with them.
-- **Supply chain.** Every GitHub Action is pinned to a commit SHA and every image the workflows and
-  the Dockerfile use to an index digest. Each release image is scanned for `HIGH` and `CRITICAL`
-  vulnerabilities before its version is tagged, and the latest release is scanned again every week,
-  together with the Go dependencies. The release process is described in
-  [docs/release.md](docs/release.md).
+- **Supply chain.** Every GitHub Action is pinned to a commit SHA, the Dockerfile's frontend to a
+  digest and its `dhi.io` bases to an explicit tag, which Docker republishes with security fixes.
+  The release builds the image once from its own attested binaries; each release image is scanned
+  for `HIGH` and `CRITICAL` vulnerabilities before its version is tagged, and the latest release
+  is scanned again every week, together with the Rust dependencies (cargo-deny). The release
+  process is described in [docs/internal/release.md](docs/internal/release.md).
 
 ## Verifying a release
 

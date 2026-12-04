@@ -26,20 +26,20 @@ reviews:
   path_filters:
     - "!.mk/.mk-common-version"
     - "!.mk/docker.mk"
-    - "!.mk/go.mk"
     - "!.mk/help.mk"
+    - "!.mk/image.mk"
     - "!.mk/password.mk"
     - "!.mk/pre-commit.mk"
+    - "!.mk/rust.mk"
+    - "!.mk/rust-release.mk"
     - "!scripts/bootstrap-mk-common.sh"
-    - "!go.sum"
+    - "!Cargo.lock"
 
   # The commit hooks and CI already run these, with the repository's own configuration.
   tools:
     actionlint:
       enabled: false
     checkmake:
-      enabled: false
-    golangci-lint:
       enabled: false
     markdownlint:
       enabled: false

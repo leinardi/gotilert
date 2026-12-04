@@ -2,36 +2,34 @@ services:
   gotilert:
     image: ghcr.io/leinardi/gotilert:latest # dclint disable-line service-image-require-explicit-tag
 
-    # Provide config (adjust host path as needed)
+    # The configuration, at the default path the gateway and its health check read: no flag is
+    # needed. To mount it elsewhere, pass the same --config to both:
+    #   command: ["--config", "/config/gotilert.yaml"]
+    #   healthcheck:
+    #     test: ["CMD", "/usr/local/bin/gotilert", "--healthcheck", "--config", "/config/gotilert.yaml"]
     volumes:
       - type: bind
         source: ./gotilert.yaml
-        target: /config/gotilert.yaml
+        target: /etc/gotilert/config.yaml
         read_only: true
 
-    # Publish metrics. In Swarm this uses routing mesh unless you use host-mode elsewhere.
+    # Publish the gateway. In Swarm this uses routing mesh unless you use host-mode elsewhere.
     ports:
       - target: 8008
         published: 8008
         protocol: tcp
         mode: ingress
 
-    # Minimal, explicit args. Add any other flags here.
-    command:
-      - --config.file=/config/gotilert.yaml
-      - --log-level=info
-      - --log-format=plain
-
     restart: unless-stopped
+    # The gateway needs no capability.
+    cap_drop:
+      - ALL
 
     deploy:
       mode: replicated
       replicas: 1
-      placement:
-        constraints:
-          - node.role == manager
 
-    # Security/operability hardening:
+    # Security/operability hardening: the gateway writes nothing.
     read_only: true
     security_opt:
       - no-new-privileges:true

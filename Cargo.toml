@@ -1,0 +1,164 @@
+[workspace]
+# Listed explicitly, never as a glob: meta/tests/workspace_lints.rs checks each member's manifest.
+members = [".", "meta"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+authors = ["Roberto Leinardi"]
+repository = "https://github.com/leinardi/gotilert"
+
+# The crates shared with the other Rust services, from leinardi/rust-common: a git dependency
+# pinned by the release tag (`tag`) with `version`, the tag's `<major>.<minor>`
+# (docs/internal/rust-port.md names the current one), which keeps cargo-deny's
+# `wildcards = "deny"` satisfied. To move the pin: `make rust-pin-bump TAG=vX.Y.Z`, which rewrites
+# `tag` and `version` on every rust-common line, re-resolves Cargo.lock and fails unless only the
+# rust-common packages moved. The crates whose types cross rust-common's API come through it
+# (prometheus-client and tokio-util from service-kit); meta/tests/rust_common_boundary.rs holds
+# every such crate to one package. Each member opts in with `<name>.workspace = true` and its own
+# features. Local work on both repositories: an uncommitted
+# `[patch."https://github.com/leinardi/rust-common"]` table naming each crate with
+# `path = "../rust-common/crates/<name>"`.
+[workspace.dependencies]
+clock = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
+config-layer = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
+repo-meta = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
+service-kit = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
+testenv-core = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
+tracing-setup = { git = "https://github.com/leinardi/rust-common", tag = "v4.0.0", version = "4.0" }
+
+# The lint set lives here once. Every member opts in with `[lints] workspace = true` (a member does
+# not inherit it otherwise, and the meta crate asserts that each one does), and every clippy run is
+# workspace-wide.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Only `#[expect(lint, reason = "...")]` may silence a lint: it fails once the lint stops firing,
+# and the reason is mandatory.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+# No panics outside tests; clippy.toml allows both in tests.
+unwrap_used = "deny"
+expect_used = "deny"
+# Output goes through the logger, or an explicit writeln! to a handle.
+print_stdout = "deny"
+print_stderr = "deny"
+# A match on an enum names every variant, so a new variant is a compile-time decision everywhere.
+wildcard_enum_match_arm = "deny"
+# Descriptive names; clippy's default allow-list applies.
+min_ident_chars = "deny"
+# The bans in clippy.toml are only enforced if these lints are.
+disallowed_methods = "deny"
+
+# Dependency conventions, for the crates the port adds:
+# - rustls and hyper-rustls with `default-features = false` plus the `ring` feature, which keeps
+#   aws-lc-sys (C, hard to cross-build for musl) out of the graph;
+# - hyper and hyper-util with only `http1`, `client` or `server`, and the tokio features;
+# - tracing, no log bridge: the subscriber is tracing-setup's (rust-common).
+
+[package]
+name = "gotilert"
+version = "0.0.0"
+description = "Gotify-compatible gateway that forwards notifications to Prometheus Alertmanager"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# YAML and environment layering and scalar typing (rust-common); the schema, the rule texts and
+# the reporting stay here.
+config-layer.workspace = true
+# The logger's subscriber (rust-common): tracing-subscriber's text or flat JSON, no ANSI, UTC
+# timestamps; the log settings are parsed here.
+tracing-setup.workspace = true
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+# Durations from the configuration and the alerts' timestamps; no tzdb or system feature.
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
+# alertmanager.url, parsed as the client will send it.
+http = "1.4.0"
+# The JSON message bodies and the alerts.
+serde = { version = "1.0.228", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+# The form message bodies.
+form_urlencoded = "1.2.2"
+# The Alertmanager client: hyper-util's legacy client (HTTP/1, no proxy, no redirects) over rustls
+# on ring; the roots are the system's (rustls-native-certs) plus alertmanager.tls_config.ca_file.
+hyper-util = { version = "0.1.21", default-features = false, features = [
+    "client-legacy",
+    "http1",
+    "tokio",
+] }
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12"] }
+rustls = { version = "0.23.37", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+http-body-util = "0.1.5"
+bytes = "1.12.2"
+# The basic credentials' encoding.
+base64 = "0.22.1"
+tokio = { version = "1.54.1", default-features = false, features = ["net", "time"] }
+thiserror = "2.0.18"
+# The injected wall clock (rust-common): the answers' dates and the alerts' times.
+clock.workspace = true
+# The HTTP/1 server (`http`: header-read and write-stall timeouts, the tracked drain), the
+# `process_*` collector and prometheus-client (`process-metrics`), and the build stamps
+# (rust-common). prometheus-client is taken through `service_kit::prometheus_client`.
+service-kit = { workspace = true, features = ["http", "process-metrics", "runtime"] }
+# The command line: `--config` and `--healthcheck`. No color: help and errors are plain text.
+clap = { version = "4.6.7", default-features = false, features = [
+    "std",
+    "derive",
+    "help",
+    "usage",
+    "error-context",
+    "suggestions",
+] }
+# The routes; `matched-path` gives the bounded `path` label.
+axum = { version = "0.8.9", default-features = false, features = ["matched-path"] }
+# The listener's IPV6_V6ONLY: the wildcard bind is dual-stack whatever the sysctl says.
+socket2 = "0.6.5"
+# EAFNOSUPPORT, the error of a host without IPv6; no unsafe call.
+libc = { version = "0.2.191", default-features = false }
+
+[dev-dependencies]
+# Capture, the writer the unit tests log into.
+tracing-setup = { workspace = true, features = ["testing"] }
+# The secret files of the configuration tests.
+tempfile = "3.27.0"
+# The paused clock (start_paused) and the fakes' sockets; the multi-thread runtime for the
+# black-box tests, whose fake keeps serving while a test waits on the binary.
+tokio = { version = "1.54.1", default-features = false, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt",
+    "rt-multi-thread",
+    "sync",
+    "test-util",
+    "time",
+] }
+# The fake Alertmanager's TLS, with throwaway certificates; ring, as the client.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# Line tables only for the workspace and no debug info for the dependencies: backtraces keep
+# their files and lines, and the debug and test binaries shrink to a fraction of their size.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

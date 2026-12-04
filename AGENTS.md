@@ -6,112 +6,176 @@ A Gotify-compatible gateway that forwards notifications to Prometheus Alertmanag
 small subset of Gotify's app API (`POST /message`, JSON and form), authenticates each request with
 an app token, maps the message to a firing alert and posts it to Alertmanager's `/api/v2/alerts`,
 with bounded retries on transient errors and upstream `429`/`5xx`. No users, no UI, no message
-history. The README is the user-facing contract: endpoints, token sources, configuration keys and
-the field-to-label and extras-to-annotation mapping.
+history. A Rust workspace (edition 2024, toolchain pinned in `rust-toolchain.toml`) since 2.0;
+1.x was written in Go, and `docs/migration.md` lists every behaviour that changed since. Go 1.x is
+history, not an authority. The README is the user-facing contract: endpoints, token sources,
+configuration keys and the field-to-label and extras-to-annotation mapping.
 
 ## Common commands
 
+Build / test / lint use Make wrappers around `cargo`, workspace-wide and `--locked`:
+
 ```bash
-make go-build      # CGO_ENABLED=0 build into ./dist/
-make go-test       # go test -race ./... (the meta-tests under test/ included)
-make go-vet
-make go-lint       # golangci-lint (all linters) at the pre-commit pin, over the whole module
-make verify-go     # go-build, go-test, go-vet, go-lint
-make verify        # every verify-* target
-make go-tidy       # go mod tidy + go mod verify
-make audit-deps    # govulncheck -test over every package (network required); also runs in CI and as a pre-commit hook on go.mod/go.sum changes
-make check         # pre-commit on all files: the authoritative local gate, as CI's pre-commit-all
-make check-stage   # pre-commit on the staging area only
-make docker-build
-make docker-run
+make verify               # rust-build (unstamped), rust-fmt-check, rust-clippy, rust-test and rust-doc
+make rust-test            # cargo test --workspace: unit, black-box and meta-tests
+make rust-clippy          # clippy over every target and feature, warnings as errors
+make rust-fmt             # cargo fmt --all (rust-fmt-check only checks)
+make rust-doc             # cargo doc, warnings as errors
+make rust-run             # run the gateway with ARGS (default: --config examples/gotilert.yaml)
+make rust-deny            # cargo-deny: advisories, licences, bans and sources (network required)
+make audit-deps           # cargo-deny advisories only (network required)
+make check                # pre-commit on all files: the authoritative local gate, the same as CI's pre-commit-all
+make check-stage          # pre-commit on the staging area only
+make rust-release-dist    # the static musl release binaries and dist/checksums.txt (pinned zig and cargo-zigbuild)
+make image-build-test     # the prebuilt image from dist/, then scripts/image-test.sh on it (needs a dhi.io login)
+make docker-build         # the image's default target, which compiles the binary itself
+make docker-run           # run the image locally, read-only, with CONFIG_FILE mounted at /etc/gotilert/config.yaml
 ```
+
+`make rust-release-dist` needs the pinned zig and cargo-zigbuild on PATH: `make
+rust-zigbuild-install` puts them in `target/zigbuild-tools/bin`.
 
 Single test:
 
 ```bash
-go test ./internal/server -run TestAuthTokenPrecedence -v
+cargo test --lib server::tests::a_query_token_is_never_logged -- --nocapture
+cargo test --test gateway
+cargo test -p meta --test dockerfiles
 ```
 
-`make check` lints the Dockerfile with droast (Dockerfile Roast). pre-commit builds droast from
-source at its pinned rev, which needs a Rust toolchain (`cargo`) locally. Its required ShellCheck
-bridge runs the `shellcheck` on PATH, so install ShellCheck locally at the release
-`.github/actions/setup-shellcheck` pins (CI installs it with that action). The label meta-test in
-`test/dockerfiles` runs the `droast` on PATH, at the release `.github/actions/setup-droast` pins
-(the hook's rev); without it, or without `shellcheck`, the test skips locally.
+`make check` lints the Dockerfile with droast (Dockerfile Roast), which pre-commit builds from
+source at its pinned rev. Its required ShellCheck bridge runs the `shellcheck` on PATH, so install
+ShellCheck locally at the release CI's `setup-shellcheck` steps pin; `meta/tests/toolchain.rs`
+keeps that pin equal to the shellcheck-py hook's.
 
-The Makefile pulls shared snippets from `leinardi/make-common@v1` into `.mk/` on first run. To
-refresh: `make mk-common-update`. Project targets live in the local `.mk/*.mk` files listed in
-`MK_LOCAL_FILES`, never as recipes in the Makefile.
+The Makefile pulls shared snippets from `leinardi/make-common@v1` into `.mk/` on first run,
+`rust.mk` (the `rust-*` targets and `verify-rust`), `rust-release.mk` (the static release
+binaries) and `image.mk` (the prebuilt image and its tests) among them; the Makefile sets their
+knobs (`RUST_STAMP_PREFIX`, `RUST_RUN_BIN`, and with `:=` the release's zig, cargo-zigbuild and
+`rust-std` pins and digests, triples, shipped platforms and output directory, which
+`meta/tests/toolchain.rs` checks against their copies). To refresh: `make mk-common-update`.
+Project targets live in the local `.mk/*.mk` files listed in `MK_LOCAL_FILES` (`docker-run.mk`,
+`audit-deps.mk`, `verify.mk`), never as recipes in the Makefile.
 
 ## Layout
 
-- `cmd/gotilert/` — flags, config loading, wiring, and the forwarder that turns a parsed message
-  into an alert and logs upstream failures.
-- `internal/server/` — the HTTP server: `/message` (token extraction and app resolution in
-  `message.go`), `/healthz`, `/readyz`, request logging and metrics.
-- `internal/gotify/` — parsing the Gotify request (JSON and form) and the well-known `extras` →
-  annotation mapping.
-- `internal/alertmanager/` — the Alertmanager client: auth, TLS options, retries and the readiness
-  probe.
-- `internal/config/` — the YAML config and its validation (`defaults.ttl > 0`,
-  `severityFromPriority`, per-app tokens).
-- `internal/logger/`, `internal/metrics/` — slog setup; Prometheus metrics.
-- `deployments/docker/` — the Dockerfile (bases pinned by tag) and a compose example; the build
-  context is the repository root, so `.dockerignore` sits there.
-- `docs/release.md` — how a release is cut and recovered.
-- `test/` — meta-tests, all ordinary Go packages: `test/toolchain` (the Go line, the droast and
-  ShellCheck pins, the whole-tree hooks, no vacuous gate flags), `test/dockerfiles` (the image's
-  invariants and the droast label schema), `test/docs` (Markdown links), `test/licenseheaders` and
-  `test/suppressions` (drive the two `scripts/check-*.sh` hooks), and `test/internal/` (`gitenv`,
-  `toolgate`). A meta-test that needs a tool gets it through `toolgate`: a skip locally, a failure
-  with `GOTILERT_REQUIRE_TOOLS=1`, which CI's `go-test` job sets.
-- `scripts/` — the `check-*` hooks, `bootstrap-mk-common.sh` (make-common's), and
-  `hooks/gofmt-on-edit.sh` (the Claude Code edit hook in `.claude/settings.json`).
+Two workspace members, listed explicitly in the root `Cargo.toml`, both under the one
+`[workspace.lints]` set:
+
+- the root package, `gotilert` (`src/`, `tests/`): the shipped binary.
+  - `src/main.rs`, `src/run.rs`, `src/cli.rs` — the flags (clap: `--config`, `--healthcheck`,
+    the 1.x flags refused by name), the startup order and the shutdown budget, on service-kit's
+    runtime and lazy shutdown signal; `src/healthcheck.rs` is `--healthcheck` (the image is
+    distroless: there is no shell or curl a `HEALTHCHECK` could run instead).
+  - `src/config/` — the YAML file and the `GOTILERT_` environment overlay (config-layer), the
+    walker that turns them into a draft, the cross-key rules and the secret files, and the
+    problem and effective-configuration log lines.
+  - `src/server.rs`, `src/server/` — the axum router on service-kit's HTTP server: `/message`
+    (authentication first, then the bounded body, then the parse; `message.rs`), `/healthz`,
+    `/readyz`, `/metrics`, the Gotify error body, the request log and the bind.
+  - `src/gotify/` — the `POST /message` body (JSON and form) and the well-known `extras` →
+    annotation mapping; `src/alert.rs` — a message as an alert (labels, annotations, window).
+  - `src/alertmanager/` — the client: auth, TLS (system roots plus `ca_file`, or no
+    verification), the bounded retry schedule and the `/-/ready` probe; `src/forward.rs` ties
+    a message to one forward and its metrics and log line.
+  - `src/metrics.rs` — the counters, the request histogram, `gotilert_build_info` and the
+    `process_*` collector on prometheus-client (OpenMetrics text); `src/logger.rs`,
+    `src/version.rs` — the logger and the build stamps (`service_kit::buildinfo!`).
+  - `src/test_support/` — the in-process fake Alertmanager (raw TCP) and throwaway TLS
+    certificates; `tests/gateway.rs` runs the built binary against the same fake.
+- `meta/` — the meta-tests, which check the repository rather than the gateway by running
+  repo-meta's checks with this repository's parameters: the toolchain pins and the whole-tree
+  hooks (`toolchain.rs`), the Dockerfile's frontend, stages, posture and build context
+  (`dockerfiles.rs`), no gate flag that passes on nothing (`vacuous_flags.rs`), the `ci-result`
+  aggregator and the release's CI gates (`ci_gates.rs`), the licence-header check
+  (`license_headers.rs`), the workspace lints, the rust-common pins and boundary.
+- `deployments/docker/` — the Dockerfile (`dhi.io` bases pinned by tag, deliberately not by
+  digest: dhi.io rebuilds its tags too often; the `# syntax` frontend by digest; two targets on one
+  `base` stage: `runtime`, the default, whose build stage cross-compiles a static musl binary with
+  cargo-zigbuild, and `prebuilt`, which COPYs the release binary from the `dist` build context),
+  its `Dockerfile.dockerignore` (the context is the repository root), the image test's
+  `config.yaml` and a compose example.
+- `.github/workflows/` — `ci.yaml` (`pre-commit-all`, `rust`, `static-binaries`, `image`,
+  `conventional-commits` and the `ci-result` aggregator; the reviewdog jobs on pull requests),
+  `release.yaml` (`dependabot`, `guard`, `ci-green`, `audit`, `build`, `release`; [`docs/internal/release.md`](docs/internal/release.md)),
+  `scheduled-scan.yaml` and `pre-commit-warmup.yaml`. Shared steps come from
+  [gh-composite-actions](https://github.com/leinardi/gh-composite-actions), pinned by SHA.
+  `.trivyignore.yaml` holds the scans' accepted findings.
+- `docs/` — `migration.md` (1.x to 2.0) for users; `internal/release.md` (how a release is cut
+  and recovered, and what CI proves for it), `internal/rust-port.md` (the port's decisions, test
+  mapping and deliberate differences) and `internal/history/`.
+- `scripts/` — the licence-header check, `image-test.sh` (the image tests in three tiers: CI's
+  full amd64 and reduced arm64 suites, and the release's smoke test), the make-common bootstrap and
+  the Claude Code `rustfmt` hook (`scripts/hooks/rustfmt-on-edit.sh`, wired in
+  `.claude/settings.json`).
+
+### Shared code: rust-common
+
+The generic code is [leinardi/rust-common](https://github.com/leinardi/rust-common)'s, a git
+dependency pinned by the release tag in `[workspace.dependencies]`: config-layer (the YAML and
+environment layers), tracing-setup (the logger's subscriber), clock (the `Clock` trait),
+service-kit (the runtime, the signals, the stamps, the HTTP server, the `process_*` collector),
+testenv-core and repo-meta (the meta-tests' checks). `make rust-pin-bump TAG=vX.Y.Z` moves the
+pin and the line in `docs/internal/rust-port.md`, and checks that only rust-common moved in
+`Cargo.lock`.
+
+- A fix to shared code lands in rust-common first; this repository then moves its pin.
+- A crate whose types cross rust-common's API comes through rust-common's re-export, never a
+  declaration of its own: prometheus-client as `service_kit::prometheus_client`.
+  `meta/tests/rust_common_boundary.rs` holds each to one package.
 
 ### Generated or vendored: never hand-edit
 
-- `.mk/{docker,help,go,password,pre-commit}.mk` (the Makefile's `MK_COMMON_FILES`) and
-  `scripts/bootstrap-mk-common.sh`: fetched from make-common; refresh them with
-  `make mk-common-update`, and port a change upstream.
+- `.mk/{docker,help,image,password,pre-commit,rust,rust-release}.mk` (the Makefile's
+  `MK_COMMON_FILES`), `.mk/.mk-common-version` and `scripts/bootstrap-mk-common.sh`: fetched from
+  make-common; refresh them with `make mk-common-update`, and port a change upstream.
+- `tests/testdata/**`: golden files (the metrics inventory).
 
 ## Invariants
 
 The full list, with what counts as a finding, is in `.agents/skills/adversarial-review/SKILL.md`.
 The ones to keep in mind while writing code:
 
-- **Every `/message` is authenticated.** A missing or unknown token is rejected before anything is
-  parsed or forwarded; tokens are secrets and never logged.
+- **Every `/message` is authenticated.** A missing or unknown token is rejected before the body is
+  read, parsed or forwarded; tokens are secrets and never logged, nor is any configuration value
+  a problem line could carry.
 - **The README is the contract.** Endpoints, token sources, configuration keys, and the label and
-  annotation names an alert carries change together with the README; Alertmanager routes and
-  dashboards key on them.
+  annotation names an alert carries change together with the README (and `docs/migration.md`
+  when they differ from 1.x); Alertmanager routes and dashboards key on them.
 - **Every message is its own alert.** The `gotilert_id` label makes each `POST /message` a distinct
   alert; Alertmanager deduplicates by labels, so removing it silently merges notifications.
-- **Bounded forwarding.** Retries are bounded and backed off; nothing waits on Alertmanager without
-  a timeout.
+- **Bounded forwarding.** Retries are bounded and backed off, each attempt under
+  `attempt_timeout` and the whole forward under `timeout`; the request body has a size cap and a
+  read deadline; nothing waits on Alertmanager or a client without a timeout.
+- **Bounded metrics.** Request metrics are labelled by route and a closed set of methods, never by
+  the raw path or by a token.
+- **The configuration fails closed.** Unknown keys, nulls and invalid values are refused at
+  startup (exit 1), every problem reported at once by key and source, never by value.
+- **The clock is injected; nothing is spawned or written.** `clippy.toml` bans the wall-clock
+  reads, `Command::new` and file writes; a test that needs one carries an
+  `#[expect(clippy::disallowed_methods, reason = "...")]`.
 
 ## Conventions worth knowing
 
-- Version strings (`version`, `commit`, `date`) live in `cmd/gotilert/version.go` and are filled by
-  `-ldflags -X main.version=...` from `GO_LDFLAGS` in `.mk/go.mk`.
-- Every source file carries the MIT license header (`/* … */` in Go, `#` lines elsewhere), with the
-  year of its first commit. `scripts/check-license-headers.sh` (the always-run
-  `check-license-headers` hook) fails on any tracked Go or shell file, Dockerfile, Makefile or
-  repo-local `.mk` fragment without it; the make-common files are exempt.
-- A new `//nolint`, `# shellcheck disable=` or `# droast ignore=` explains why the fix does not
-  apply here, not which rule fired; droast also requires its `reason="..."`.
+- The version strings come from `GOTILERT_VERSION`, `_COMMIT` and `_DATE` at compile time
+  (`src/version.rs`); unset, they read `dev`, `none` and `unknown`. `make rust-dist` and
+  `make rust-run` set them from git, the release binaries from rust.mk's `GIT_VERSION`,
+  `GIT_COMMIT` and `BUILD_DATE`, and the Dockerfile's build stage from its `VERSION`, `COMMIT`
+  and `DATE` arguments, which also fill the image labels. The binary has no `--version`: it logs
+  them in its startup line and exports them as `gotilert_build_info`.
+- Lints are silenced only with `#[expect(lint, reason = "...")]`: `allow_attributes` is denied,
+  the reason is mandatory, and an `#[expect]` that stops firing fails the build. A new
+  `# shellcheck disable=` or `# droast ignore=` explains why the fix does not apply here, not
+  which rule fired; droast also requires its `reason="..."`.
+- A test ported from 1.x carries its Go provenance (`/// Go: TestX`) as a doc comment, which the
+  test mapping in `docs/internal/rust-port.md` follows; new tests do not need one.
 
-## Suppressions are ratcheted
+## Licence headers
 
-Every in-file suppression is counted per rule against `.suppressions-baseline` by the
-`check-suppressions` pre-commit hook (`scripts/check-suppressions.sh`): `//nolint:<linter>`,
-`# shellcheck disable=`, `# droast ignore=` and `# droast global ignore=`.
-
-Adding one is allowed, but never silently: the hook refuses a commit that adds a suppression line
-without changing the baseline in the same commit, including a swap or a moved file that leaves the
-count unchanged. Prefer fixing the finding. If a suppression really is right, write it with a reason
-(`//nolint:<linter> // reason`), stage it, run `scripts/check-suppressions.sh --update`, and commit
-the baseline alongside it. A count that has fallen below its baseline fails the same way, with the
-same fix: the file describes the repository, not a past one.
+Every Rust and shell source, Dockerfile, Makefile and repo-local `.mk` snippet carries the MIT
+header, with the year of the file's first commit (`scripts/check-license-headers.sh`, the
+always-run `check-license-headers` hook, tested by `meta/tests/license_headers.rs`). The
+make-common files are exempt: they carry make-common's own.
 
 ## Validation matrix
 
@@ -119,26 +183,21 @@ Run before considering an edit done. `make check` applies to every row.
 
 | You edited | Run |
 | --- | --- |
-| `**/*.go` | `make verify-go`, then `make check-stage` |
-| `go.mod`, `go.sum` | `make go-tidy`, `make audit-deps` (network; the commit hook runs it too), `go test ./test/toolchain/` |
-| `deployments/docker/Dockerfile`, `droast.toml`, `.dockerignore` | `go test ./test/dockerfiles/ ./test/toolchain/` (droast runs in `make check`); `make docker-build` (needs `docker login dhi.io`) |
-| `scripts/check-license-headers.sh` | `go test ./test/licenseheaders/` |
-| `scripts/check-suppressions.sh`, `.suppressions-baseline` | `go test ./test/suppressions/` |
-| `scripts/hooks/gofmt-on-edit.sh` | shellcheck (in `make check`); no test package: run it once by editing a `.go` file in Claude Code |
-| `scripts/bootstrap-mk-common.sh`, `.mk/{docker,help,go,password,pre-commit}.mk` | never by hand: `make mk-common-update`, then `make help` |
-| `.mk/audit-deps.mk`, `.mk/docker-run.mk`, `.mk/verify.mk`, `Makefile` | `make help`, `make check`, `go test ./test/toolchain/` |
-| `.github/scripts/binary-attestation-status.sh` | `bash .github/scripts/binary-attestation-status.test.sh` (also the `release-scripts` CI job) |
-| `.github/workflows/**`, `.github/actions/**` | `pre-commit run actionlint --all-files`, `go test ./test/toolchain/` (pins, vacuous flags) |
-| `.pre-commit-config.yaml`, `.golangci.yaml` | `make check`, `go test ./test/toolchain/` |
-| `test/**` | `go test ./test/...`; break the guarded thing once and see the test fail |
-| `**/*.md` | `go test -count=1 ./test/docs/` (every relative link resolves); prose wraps at 100 columns (markdownlint) |
+| `**/*.rs`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain.toml` | `make verify` |
+| `Cargo.toml`, `Cargo.lock`, `deny.toml`, a rust-common `tag` bump | `make rust-deny` (network) |
+| `deployments/docker/**`, `droast.toml`, `scripts/image-test.sh`, the Makefile's `RUST_RELEASE_*` settings | `cargo test -p meta --test dockerfiles --test toolchain`; `make rust-release-dist`, then `make image-build-test`, and with QEMU `make image-build-test IMAGE_PLATFORM=linux/arm64 IMAGE_TEST_TIER=reduced`; `make docker-build` (all need a `dhi.io` login); keep `docs/internal/release.md#what-ci-proves` true |
+| `.github/workflows/**`, `.github/dependabot.yml` | `pre-commit run actionlint --all-files`, `cargo test -p meta`; for `release.yaml`, keep `docs/internal/release.md` in step |
+| `.pre-commit-config.yaml`, `Makefile`, `.mk/**` | `cargo test -p meta --test toolchain --test vacuous_flags --test ci_gates`, `make help` |
+| `scripts/check-license-headers.sh` | `cargo test -p meta --test license_headers` |
+| `scripts/hooks/rustfmt-on-edit.sh` | shellcheck (in `make check`); run it once by editing a `.rs` file in Claude Code |
+| `meta/**` | `cargo test -p meta`; break the guarded thing once and see the test fail |
+| `**/*.md` | `pre-commit run lychee --all-files` and `pre-commit run markdownlint-cli2 --files <file>`; prose wraps at 100 columns |
 
 ## Project skills
 
 Skills live in `.agents/skills/` (symlinked as `.claude/skills`). Load them before the work, not
 after review:
 
-- `go-style-guide` — before any `.go` edit.
 - `adversarial-review` — for any review request ("review my diff", "is this ready to merge").
 
 ## Commit messages
@@ -171,4 +230,4 @@ only when the commit is deliberately not meant to trigger a release on its own. 
 shipped `feat` or `fix` is itself a `fix`. `svu` matches `feat`/`fix` anywhere in the subject (e.g.
 `prefix:` counts as `fix:`), so avoid a word ending in `feat` or `fix` directly before a colon in
 other subjects. PRs land as merge commits, so every commit counts, not just the PR title. See
-[`docs/release.md`](docs/release.md).
+[`docs/internal/release.md`](docs/internal/release.md).
