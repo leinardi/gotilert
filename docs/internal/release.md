@@ -184,7 +184,7 @@ The run has five jobs:
 A **fresh** release then runs:
 
 1. **Take the binaries the `build` job built once.** `checksums.txt` is written over both
-   (`make rust-release-checksums`).
+   (with `sha256sum`, as `make rust-release-checksums` would; the publisher runs no make).
 2. Start a registry inside the job (`registry:3.1.2`, pinned by digest).
 3. **Build the image once**, the Dockerfile's `prebuilt` target, for both platforms, with those
    binaries as the `dist` build context, so the image binary is the release asset. It is pushed by

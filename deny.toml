@@ -1,5 +1,5 @@
 # cargo-deny: the dependency gate for the Rust workspace. `cargo deny check` runs every section;
-# `make audit-deps-rust` runs the advisories section on its own, since it is the one that needs the
+# `make audit-deps` runs the advisories section on its own, since it is the one that needs the
 # network to be current.
 
 [graph]
@@ -11,6 +11,7 @@ all-features = true
 # `{ crate = "name" }` would only ignore yanked versions, so none is.
 version = 2
 unmaintained = "all"
+unsound = "all"
 yanked = "deny"
 ignore = []
 

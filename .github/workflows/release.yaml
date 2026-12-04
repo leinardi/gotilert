@@ -284,6 +284,10 @@ jobs:
         with:
           zig-version: 0.17.0
           cargo-zigbuild-version: 0.24.0
+          # Written out, not the action's defaults: a bump of the action cannot move them, and
+          # meta/tests/toolchain.rs holds them to the Makefile's x86_64 pins.
+          zig-sha256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+          cargo-zigbuild-sha256: 52be2cb85ad3875682564a29bac1832b2ab3db68b1c504765c92d5249cc9b96f
 
       - name: Build the release binaries
         env:
@@ -514,7 +518,13 @@ jobs:
               exit 1
             fi
           done
-          make rust-release-checksums
+          # sha256sum directly, in PLATFORMS order (make-common's order), not make: the Makefile
+          # fetches make-common's bootstrap, code this job holds no reason to run.
+          ASSETS=()
+          for platform in ${PLATFORMS//,/ }; do
+            ASSETS+=("$APP_NAME-${platform//\//-}")
+          done
+          (cd dist && sha256sum "${ASSETS[@]}" >checksums.txt)
           if [ "$CHECKSUMS" = "verify" ]; then
             PUBLISHED="$(dirname "$PLAN")/published-checksums.txt"
             if ! cmp -s "$PUBLISHED" dist/checksums.txt; then
