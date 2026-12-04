@@ -195,13 +195,15 @@ impl Problems {
                 Secretly::Failed => None,
             };
         };
-        if !matches!(bearer, Secretly::Absent) {
+        // The conflict is recorded, then the Basic fields are still checked, so every problem is
+        // reported at once; conflicting credentials are refused either way.
+        let conflict = !matches!(bearer, Secretly::Absent);
+        if conflict {
             self.push(
                 "alertmanager.basic_auth",
                 basic.source.clone(),
                 "alertmanager.basic_auth and alertmanager.bearer_token are mutually exclusive",
             );
-            return None;
         }
         let username = match &basic.username {
             Some(field) if !field.value.trim().is_empty() => Some(field.value.clone()),
@@ -241,6 +243,9 @@ impl Problems {
             }
             Secretly::Failed => None,
         };
+        if conflict {
+            return None;
+        }
         Some(Auth::Basic {
             username: username?,
             password: password?,

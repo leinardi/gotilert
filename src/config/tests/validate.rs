@@ -263,6 +263,16 @@ fn credentials_are_exclusive_and_complete() {
         ]
     );
     assert_eq!(
+        problems(&with(
+            "  basic_auth: { username: \" \", password: pw }\n  bearer_token: tok\n"
+        )),
+        [
+            "alertmanager.basic_auth: alertmanager.basic_auth and alertmanager.bearer_token are \
+          mutually exclusive",
+            "alertmanager.basic_auth.username: cannot be blank",
+        ]
+    );
+    assert_eq!(
         problems(&with("  basic_auth: { password: pw }\n")),
         ["alertmanager.basic_auth.username: required"]
     );
@@ -279,6 +289,34 @@ fn credentials_are_exclusive_and_complete() {
           alertmanager.bearer_token_file are mutually exclusive"
         ]
     );
+}
+
+#[test]
+fn credentials_over_plain_http_are_flagged() {
+    let http = |alertmanager: &str| {
+        MINIMAL.replace(
+            "  url: http://alertmanager.example.local\n",
+            &format!("  url: http://alertmanager.example.local\n{alertmanager}"),
+        )
+    };
+    let https = |alertmanager: &str| {
+        MINIMAL.replace(
+            "  url: http://alertmanager.example.local\n",
+            &format!("  url: https://alertmanager.example.local\n{alertmanager}"),
+        )
+    };
+    let in_clear = |yaml: &str| {
+        load(yaml)
+            .expect("valid")
+            .alertmanager
+            .sends_credentials_in_clear()
+    };
+    assert!(in_clear(&http("  bearer_token: tok\n")));
+    assert!(in_clear(&http(
+        "  basic_auth: { username: admin, password: pw }\n"
+    )));
+    assert!(!in_clear(&http("")));
+    assert!(!in_clear(&https("  bearer_token: tok\n")));
 }
 
 #[test]
@@ -317,7 +355,8 @@ fn severity_entries_are_checked() {
     let yaml = MINIMAL.replace(
         "    - { priority: 2, severity: critical }\n",
         "    - { priority: 2, severity: critical }\n    - { priority: -1, severity: info }\n    \
-         - { priority: 1, severity: loud }\n    - { priority: 3 }\n    - { priority: 2, severity: info }\n",
+         - { priority: 1, severity: loud }\n    - { priority: 3 }\n    - { priority: 2, severity: info }\n    \
+         - { priority: -2 }\n",
     );
     assert_eq!(
         problems(&yaml),
@@ -328,6 +367,8 @@ fn severity_entries_are_checked() {
             "defaults.severity_from_priority[5].severity: required",
             "defaults.severity_from_priority[6].priority: this priority is already listed: give \
              each priority once",
+            "defaults.severity_from_priority[7].priority: a priority cannot be negative",
+            "defaults.severity_from_priority[7].severity: required",
         ]
     );
 }

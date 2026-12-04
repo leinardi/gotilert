@@ -185,7 +185,9 @@ are text: quote a value that YAML would read as a number or a boolean.
 App tokens and Alertmanager credentials are secrets. Each can be written inline (`token`,
 `password`, `bearer_token`) or read from a file (`token_file`, `password_file`,
 `bearer_token_file`), such as a Docker or Kubernetes secret; a file is read once at startup and
-trimmed. Set one of the two, not both. Every app needs its own token.
+trimmed. Set one of the two, not both. Every app needs its own token. Alertmanager credentials
+with an `http` URL cross the network in clear text: gotilert starts, with a warning, but use
+`https` unless the network path is trusted.
 
 ### Environment variables
 

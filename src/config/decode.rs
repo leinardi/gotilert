@@ -495,32 +495,39 @@ impl Walker<'_> {
             let severity_key = format!("{entry}.severity");
             let priority = self.required(fields, &priority_key, item, Typing::integer);
             let severity = self.required(fields, &severity_key, item, Typing::text);
-            let (Some(priority), Some(severity)) = (priority, severity) else {
-                continue;
-            };
-            let Ok(priority_value) = u64::try_from(priority.value) else {
-                self.push(Problem::new(
-                    priority_key,
-                    priority.source,
-                    "a priority cannot be negative",
-                ));
-                continue;
-            };
-            let severity_value = match severity.value.parse::<Severity>() {
-                Ok(value) => value,
+            // Each field is checked on its own, so one entry reports all of its problems at once.
+            let priority = priority.and_then(|priority| {
+                if let Ok(value) = u64::try_from(priority.value) {
+                    Some((value, priority.source))
+                } else {
+                    self.push(Problem::new(
+                        &priority_key,
+                        priority.source,
+                        "a priority cannot be negative",
+                    ));
+                    None
+                }
+            });
+            let severity = severity.and_then(|severity| match severity.value.parse::<Severity>() {
+                Ok(value) => Some(value),
                 Err(error) => {
                     self.push(Problem::new(
                         severity_key,
                         severity.source,
                         error.to_string(),
                     ));
-                    continue;
+                    None
                 }
+            });
+            let (Some((priority_value, priority_source)), Some(severity_value)) =
+                (priority, severity)
+            else {
+                continue;
             };
             if entries.insert(priority_value, severity_value).is_some() {
                 self.push(Problem::new(
                     priority_key,
-                    priority.source,
+                    priority_source,
                     "this priority is already listed: give each priority once",
                 ));
             }

@@ -197,6 +197,14 @@ pub struct Alertmanager {
     pub tls: Tls,
 }
 
+impl Alertmanager {
+    /// Whether credentials go to Alertmanager over plain HTTP, readable on the network path.
+    #[must_use]
+    pub fn sends_credentials_in_clear(&self) -> bool {
+        !self.url.is_https() && !matches!(self.auth, Auth::None)
+    }
+}
+
 /// The credentials sent to Alertmanager.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Auth {

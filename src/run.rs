@@ -120,6 +120,12 @@ where
         "gotilert starting"
     );
     config::log_effective(&config);
+    if config.alertmanager.sends_credentials_in_clear() {
+        warn!(
+            key = "alertmanager.url",
+            "the Alertmanager credentials are sent over plain http: use https unless the network path is trusted"
+        );
+    }
     if !ignored_env.is_empty() {
         warn!(
             variables = ignored_env.join(","),
