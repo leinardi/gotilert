@@ -139,7 +139,7 @@ Tags in this repository are immutable. The "Immutable tags" ruleset, managed in
 A failed release cannot delete its tag, so everything that can fail happens before the tag exists,
 and everything after it can be finished by a re-run on the tagged commit.
 
-The run has four jobs:
+The run has five jobs:
 
 1. **`guard`**: refuse anything but `main`, failing rather than skipping when `github.ref` is not
    `refs/heads/main`; then resolve the version, as in [Versioning](#versioning), and read the
@@ -154,8 +154,16 @@ The run has four jobs:
    and nothing needs it, so it runs while the release job builds and costs the release almost no
    time: the release job waits for it (`require-job-success`) only right before its first step that
    publishes anything, and stops unless it passed.
-4. **`release`**, which checks the Dockerfile pins (`check-pinned-bases`, as CI does), sets up the
-   pinned Rust (on a recovery, the one the tag records, through `toolchain-recover`), and then
+4. **`build`**, after `ci-green`: the release binaries for every shipped platform, with
+   `make rust-release-binaries`, the make target CI builds them with, and the pinned Rust (on a
+   recovery, the one the tag records). The build runs the dependencies' build scripts and
+   procedural macros, so it holds only the workflow's read-only token: no write permission, no
+   OIDC token, no registry login and not the `release` environment. It hands the binaries to the
+   release job as an artifact. The Rust build cache is the release's own (`prefix-key: release`),
+   written only by this workflow.
+5. **`release`**, after `build`, which checks the Dockerfile pins (`check-pinned-bases`, as CI
+   does), sets up the pinned Rust (on a recovery, the one the tag records, through
+   `toolchain-recover`), and then
    **decides the mode** (`release-mode`) from the Git tag on the remote, the image
    `ghcr.io/leinardi/gotilert:<version>`, the GitHub release and its assets. Only "not
    found" counts as absent: any other lookup error stops the run.
@@ -175,9 +183,8 @@ The run has four jobs:
 
 A **fresh** release then runs:
 
-1. **Build the binaries once**, with `make rust-release-binaries`, the make target CI builds them
-   with. The Rust build cache is the release's own (`prefix-key: release`), written only by this
-   workflow. `checksums.txt` is written over both (`make rust-release-checksums`).
+1. **Take the binaries the `build` job built once.** `checksums.txt` is written over both
+   (`make rust-release-checksums`).
 2. Start a registry inside the job (`registry:3.1.2`, pinned by digest).
 3. **Build the image once**, the Dockerfile's `prebuilt` target, for both platforms, with those
    binaries as the `dist` build context, so the image binary is the release asset. It is pushed by
@@ -430,8 +437,8 @@ shipped (see [What CI proves](#what-ci-proves)). Dependabot's `docker` ecosystem
 digests and `rust-toolchain.toml` (the `toolchain` meta-test fails when the Rust line, the image
 patch or the copies of a zig pin disagree).
 
-**The binaries are built outside Docker, once.** The release's `rust-release-binaries` gets zig and
-cargo-zigbuild from gh-composite-actions' `setup-zigbuild`, at the versions the Makefile pins and
+**The binaries are built outside Docker, once.** The `build` job's `rust-release-binaries` gets zig
+and cargo-zigbuild from gh-composite-actions' `setup-zigbuild`, at the versions the Makefile pins and
 the Dockerfile's build stage copies (`ZIG_VERSION`, `CARGO_ZIGBUILD_VERSION`), and refuses any other
 release on `PATH`; Rust comes from `rust-toolchain.toml` (`rustup toolchain install`), or, on a
 recovery, the release the tag records. The image's `prebuilt` target never runs that build stage: it

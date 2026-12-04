@@ -230,12 +230,85 @@ jobs:
       - name: Check the Rust dependencies with cargo-deny
         run: make rust-deny
 
-  release:
+  # The release binaries, in a job of their own: the build runs the dependencies' build scripts and
+  # procedural macros, so it runs with the workflow's read-only token, outside the release
+  # environment, with no OIDC token and no registry login. It builds every shipped platform, with
+  # the toolchain the tag records on a recovery (as the release job records it), and the release
+  # job takes the platforms release-mode asks to rebuild from its artifact.
+  build:
     needs:
       - guard
       - ci-green
     # Explicit for the same reason as ci-green's.
     if: ${{ !cancelled() && needs.guard.result == 'success' && needs.ci-green.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # What dtolnay/rust-toolchain exported to every later step of the job.
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # toolchain-recover reads the tag and its annotation from the clone.
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: rustup toolchain install --no-self-update
+
+      - name: Recover the recorded toolchain
+        uses: leinardi/gh-composite-actions/toolchain-recover@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+        with:
+          toolchains: rust
+          rust-targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          tag: ${{ needs.guard.outputs.recovery == 'true' && needs.guard.outputs.tag || '' }}
+
+      # The release's own cache, under its own prefix: written only by this workflow, which runs on
+      # main only, and never CI's. It speeds the build, and changes nothing in what it produces.
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: release
+
+      # The versions the Makefile pins and the Dockerfile's build stage copies
+      # (meta/tests/toolchain.rs), as CI.
+      - name: Set up cargo-zigbuild
+        uses: leinardi/gh-composite-actions/setup-zigbuild@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+        with:
+          zig-version: 0.17.0
+          cargo-zigbuild-version: 0.24.0
+
+      - name: Build the release binaries
+        env:
+          TAG: ${{ needs.guard.outputs.tag }}
+          SHORT_SHA: ${{ needs.guard.outputs.short_sha }}
+          BUILD_DATE: ${{ needs.guard.outputs.build_date }}
+        run: make rust-release-binaries GIT_VERSION="$TAG" GIT_COMMIT="$SHORT_SHA" BUILD_DATE="$BUILD_DATE"
+
+      # overwrite: "Re-run all jobs" builds again in the same run, under the same name.
+      - name: Upload the built binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-binaries-${{ needs.guard.outputs.tag }}
+          overwrite: true
+          if-no-files-found: error
+          path: |
+            dist/${{ env.APP_NAME }}-linux-amd64
+            dist/${{ env.APP_NAME }}-linux-arm64
+
+  release:
+    needs:
+      - guard
+      - ci-green
+      - build
+    # Explicit for the same reason as ci-green's.
+    if: >-
+      ${{ !cancelled() && needs.guard.result == 'success' && needs.ci-green.result == 'success'
+      && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -386,41 +459,24 @@ jobs:
           printf '%s %s\n\n%s\n' "$APP_NAME" "$TAG" "$TOOLCHAINS" > "$RUNNER_TEMP/tag-message.txt"
           git tag -a "$TAG" -F "$RUNNER_TEMP/tag-message.txt"
 
-      # The build runs the dependencies' build scripts and procedural macros: drop the GHCR login
-      # release-mode needed, so the job's packages: write token is not in Docker's credential store
-      # while they run. It is logged in again after the build, before anything is pushed.
-      - name: Log out of GHCR for the build
-        run: docker logout ghcr.io
-
-      # The release's own cache, under its own prefix: written only by this workflow, which runs on
-      # main only, and never CI's. It speeds the build, and changes nothing in what it produces.
-      - name: Cache the Rust build
-        if: steps.mode.outputs.rebuild != ''
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The platforms release-mode asks to rebuild come from the build job's artifact.
+      - name: Download the built binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          prefix-key: release
+          name: release-binaries-${{ needs.guard.outputs.tag }}
+          path: ${{ runner.temp }}/built
 
-      # The versions the Makefile pins and the Dockerfile's build stage copies
-      # (meta/tests/toolchain.rs), as CI.
-      - name: Set up cargo-zigbuild
-        if: steps.mode.outputs.rebuild != ''
-        uses: leinardi/gh-composite-actions/setup-zigbuild@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
-        with:
-          zig-version: 0.17.0
-          cargo-zigbuild-version: 0.24.0
-
-      # The platforms nothing is published for, built with CI's make target (rust-release-binaries):
-      # static musl binaries, cross-compiled by cargo-zigbuild, the build paths remapped, the stamps
-      # from the commit. Then the published binaries release-mode verified and fetched are laid over
-      # them, so the published bytes win, and checksums.txt is written over the final set.
+      # The platforms nothing is published for, from the build job (CI's make target,
+      # rust-release-binaries: static musl binaries, cross-compiled by cargo-zigbuild, the build paths
+      # remapped, the stamps from the commit). Then the published binaries release-mode verified and
+      # fetched are laid over them, so the published bytes win, and checksums.txt is written over the
+      # final set.
       - name: Build and assemble the release binaries
         env:
           REBUILD: ${{ steps.mode.outputs.rebuild }}
           PLAN: ${{ steps.mode.outputs.plan-file }}
           CHECKSUMS: ${{ steps.mode.outputs.checksums }}
-          TAG: ${{ needs.guard.outputs.tag }}
-          SHORT_SHA: ${{ needs.guard.outputs.short_sha }}
-          BUILD_DATE: ${{ needs.guard.outputs.build_date }}
+          BUILT: ${{ runner.temp }}/built
         run: |
           set -euo pipefail
           PLATFORMS_TO_BUILD=()
@@ -432,10 +488,11 @@ jobs:
             PLATFORMS_TO_BUILD+=("${entry#"$APP_NAME@"}")
           done
           mkdir -p dist
-          if [ "${#PLATFORMS_TO_BUILD[@]}" -gt 0 ]; then
-            make rust-release-binaries RUST_RELEASE_PLATFORMS="${PLATFORMS_TO_BUILD[*]}" \
-              GIT_VERSION="$TAG" GIT_COMMIT="$SHORT_SHA" BUILD_DATE="$BUILD_DATE"
-          fi
+          for platform in "${PLATFORMS_TO_BUILD[@]}"; do
+            asset="$APP_NAME-${platform//\//-}"
+            cp "$BUILT/$asset" "dist/$asset"
+            echo "$asset: the built binary ($(sha256sum < "dist/$asset" | cut -d' ' -f1))"
+          done
           # Read into a variable first: a failure inside a process substitution would be
           # swallowed, and an empty list would read as "nothing published".
           FETCHED=$(jq -r '.binaries[] | select(.source != "rebuild") | "\(.asset) \(.file)"' "$PLAN")
@@ -475,13 +532,6 @@ jobs:
             dist/${{ env.APP_NAME }}-linux-amd64
             dist/${{ env.APP_NAME }}-linux-arm64
             dist/checksums.txt
-
-      - name: Log in to GHCR again
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       # Host network, so the builder reaches the job-local registry on localhost.
       - name: Set up Buildx
