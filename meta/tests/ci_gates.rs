@@ -60,7 +60,13 @@ const GATES: CiGates<'static> = CiGates {
 
 /// The gates `ci-result` must need by name, whatever jobs ci.yaml holds: [`GATES`] derives the
 /// gate set from the jobs present, so a gate removed from both the jobs and `needs` would pass it.
-const REQUIRED_GATES: &[&str] = &["pre-commit-all", "conventional-commits", "rust", "image"];
+const REQUIRED_GATES: &[&str] = &[
+    "pre-commit-all",
+    "conventional-commits",
+    "rust",
+    "static-binaries",
+    "image",
+];
 
 /// For each hook `pre-commit-all` may skip, the command its runner job must run as a line of a
 /// `run` step: the hook's own entry, or the make target that wraps it.
@@ -155,8 +161,9 @@ fn a_gate_removed_from_jobs_and_needs_is_refused() {
     );
 }
 
-/// Each skipped hook whose runner job (from [`GATES`]) has no `run` step with a line that is the
-/// hook's command in [`HOOK_COMMANDS`]: a runner that no longer runs the hook leaves it run by
+/// Each skipped hook whose runner job (from [`GATES`]) has no `run` step whose whole script,
+/// trimmed, is the hook's command in [`HOOK_COMMANDS`] (a line of a larger script could sit under
+/// a shell condition): a runner that no longer runs the hook leaves it run by
 /// nothing in CI. The runner must also run it on every event `pre-commit-all` skips it on: the
 /// step carries no `if`, and the job the same `if` as `pre-commit-all` (none, today), so a
 /// push-only runner cannot leave a pull request with the hook run by nothing.
@@ -173,7 +180,7 @@ fn runner_problems(workflow: &Value) -> Vec<String> {
         let step = job["steps"].as_array().into_iter().flatten().find(|step| {
             step["run"]
                 .as_str()
-                .is_some_and(|run| run.lines().any(|line| line.trim() == command))
+                .is_some_and(|run| run.trim() == command)
         });
         let Some(step) = step else {
             problems.push(format!("the {runner} job does not run {hook} ({command})"));
@@ -217,6 +224,28 @@ fn a_runner_without_its_hook_is_refused() {
         before,
         "the rust job has no make rust-deny step"
     );
+    assert_eq!(
+        runner_problems(&workflow),
+        ["the rust job does not run cargo-deny (make rust-deny)"]
+    );
+}
+
+/// The negative control, on a copy of the real ci.yaml: the cargo-deny command wrapped in a shell
+/// condition that runs it on a push only still has the command as a line, and is refused.
+#[test]
+fn a_runner_with_a_wrapped_command_is_refused() {
+    let original = read_yaml(CI_WORKFLOW);
+    let mut workflow = original.clone();
+    let step = workflow["jobs"]["rust"]["steps"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("the rust job has no steps"))
+        .iter_mut()
+        .find(|step| step["run"].as_str() == Some("make rust-deny"))
+        .unwrap_or_else(|| panic!("the rust job has no make rust-deny step"));
+    step["run"] = Value::String(
+        "if [ \"$GITHUB_EVENT_NAME\" = push ]; then\n  make rust-deny\nfi\n".to_owned(),
+    );
+    assert_ne!(workflow, original, "the edit changed nothing");
     assert_eq!(
         runner_problems(&workflow),
         ["the rust job does not run cargo-deny (make rust-deny)"]
@@ -622,6 +651,11 @@ fn release_gate_problems(release: &Value) -> Vec<String> {
                 continue;
             }
             gates += 1;
+            if let Some(condition) = step.get("if") {
+                problems.push(format!(
+                    "release.yaml's require-ci-green step in {name} runs only if {condition}"
+                ));
+            }
             if tolerates_failure(&job["continue-on-error"]) {
                 problems.push(format!(
                     "release.yaml's {name} job, which holds a require-ci-green step, has \
@@ -782,6 +816,27 @@ fn a_release_gate_that_tolerates_failure_is_refused() {
             "{name}: {problems:?}"
         );
     }
+}
+
+/// The negative control of a condition on the gate, on a copy of the real release.yaml: the
+/// require-ci-green step skipped by its own `if` is refused, though its job and the publisher's
+/// wait on that job are unchanged and still pass.
+#[test]
+fn a_release_gate_with_a_condition_is_refused() {
+    let (release, edited) =
+        edited_gates(&|_, step| step["if"] = Value::String("${{ false }}".to_owned()));
+    assert!(
+        publisher_problems(&release).is_empty(),
+        "the publisher rule already refuses this copy"
+    );
+    let problems = release_gate_problems(&release);
+    assert_eq!(problems.len(), edited, "{problems:?}");
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem.ends_with("runs only if \"${{ false }}\"")),
+        "{problems:?}"
+    );
 }
 
 /// The negative control of the accepted events, on copies of the real release.yaml: a dispatch

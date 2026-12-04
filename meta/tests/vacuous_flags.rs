@@ -135,18 +135,37 @@ const RELEASE_WORKFLOW: &str = ".github/workflows/release.yaml";
 /// continue on error carries.
 const REUSE_CONDITION: &str = "steps.mode.outputs.mode == 'reuse'";
 
+/// The top-level `&&` terms of `expression`: split outside parentheses and quotes, so a term
+/// inside a negated or parenthesised group is not one.
+fn top_level_conjuncts(expression: &str) -> Vec<&str> {
+    let mut terms = Vec::new();
+    let (mut depth, mut quoted, mut start) = (0_i32, false, 0);
+    for (at, character) in expression.char_indices() {
+        match character {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            '&' if !quoted && depth == 0 && expression[at..].starts_with("&&") && at >= start => {
+                terms.push(expression[start..at].trim());
+                start = at + 2;
+            }
+            _ => {}
+        }
+    }
+    terms.push(expression[start..].trim());
+    terms
+}
+
 /// Whether the step condition `condition` holds only on a reuse: [`REUSE_CONDITION`] is one of
-/// its `&&` terms, and it has no `||`, which could run the scan on a fresh build as well.
+/// its top-level `&&` terms (not one inside a group, which a `!` could negate), and it has no
+/// `||`, which could run the scan on a fresh build as well.
 fn implies_reuse(condition: &str) -> bool {
     let expression = condition.trim();
     let expression = expression
         .strip_prefix("${{")
         .and_then(|inner| inner.strip_suffix("}}"))
         .unwrap_or(expression);
-    !expression.contains("||")
-        && expression
-            .split("&&")
-            .any(|term| term.trim() == REUSE_CONDITION)
+    !expression.contains("||") && top_level_conjuncts(expression).contains(&REUSE_CONDITION)
 }
 
 /// What is wrong with the `continue-on-error` directives of the release workflow `content`: the
@@ -271,7 +290,42 @@ fn a_reuse_scan_that_also_runs_on_a_build_is_refused() {
         report(&problems)
     );
     assert!(!implies_reuse("steps.mode.outputs.mode != 'reuse'"));
+    assert!(!implies_reuse(
+        "${{ !(true && steps.mode.outputs.mode == 'reuse' && true) }}"
+    ));
     assert!(implies_reuse(&condition.trim().replacen("if: ", "", 1)));
+}
+
+/// The negative control, on a copy of the real release.yaml: a reused-image scan whose condition
+/// names the reuse only inside a negated group, which holds on every fresh build, is refused.
+#[test]
+fn a_reuse_scan_under_a_negated_reuse_is_refused() {
+    let content = meta::repo().read(RELEASE_WORKFLOW);
+    let condition = "        if: ${{ !inputs.dry_run && steps.mode.outputs.mode == 'reuse' }}\n";
+    let scan = "        id: reuse-scan-amd64\n";
+    let at = content
+        .find(scan)
+        .unwrap_or_else(|| panic!("{scan:?} is gone"))
+        + scan.len();
+    assert!(
+        content[at..].starts_with(condition),
+        "{condition:?} no longer follows {scan:?}"
+    );
+    let mut broken = content.clone();
+    broken.replace_range(
+        at..at + condition.len(),
+        "        if: ${{ !(true && steps.mode.outputs.mode == 'reuse' && true) }}\n",
+    );
+    assert_ne!(broken, content, "the edit changed nothing");
+    let problems = continue_on_error_problems(&broken);
+    assert_eq!(problems.len(), 1, "{}", report(&problems));
+    assert!(
+        problems[0]
+            .message
+            .contains("Scan the reused linux/amd64 image"),
+        "{}",
+        report(&problems)
+    );
 }
 
 /// Go: `TestVacuousFlagsAreRecognized`, the negative control: each flag, written as a gate would

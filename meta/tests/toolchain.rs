@@ -286,10 +286,15 @@ fn shellcheck_versions(edit: Edit) -> (Vec<PinValue>, Vec<Problem>) {
     let mut problems = Vec::new();
     for step in steps {
         match step.with.get("version") {
-            Some(version) => values.push(PinValue::new(
-                version.strip_prefix('v').unwrap_or(version),
-                CI_WORKFLOW,
-            )),
+            Some(version) => match version.strip_prefix('v') {
+                Some(release) => values.push(PinValue::new(release, CI_WORKFLOW)),
+                None => problems.push(Problem::at(
+                    CI_WORKFLOW,
+                    format!(
+                        "a {SETUP_SHELLCHECK} step sets version {version}, want vMAJOR.MINOR.PATCH"
+                    ),
+                )),
+            },
             None => problems.push(Problem::at(
                 CI_WORKFLOW,
                 format!("a {SETUP_SHELLCHECK} step sets no version"),
@@ -694,58 +699,116 @@ fn tool_pin_rules_refuse_each_edit() {
     ]);
 }
 
+/// The (job, step index) of every setup-shellcheck step of the parsed workflow `document`, in
+/// document order.
+fn shellcheck_steps(document: &Value) -> Vec<(String, usize)> {
+    document["jobs"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(job, body)| {
+            body["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|(_, step)| {
+                    step["uses"]
+                        .as_str()
+                        .is_some_and(|uses| uses.starts_with(&format!("{SETUP_SHELLCHECK}@")))
+                })
+                .map(move |(at, _)| (job.clone(), at))
+        })
+        .collect()
+}
+
+/// A copy of the real ci.yaml with `edit` applied to the `with:` of its `nth` setup-shellcheck
+/// step, through the parsed document (so a comment or the layout of the line cannot defeat it),
+/// written out as JSON, which is YAML; the copy must differ from the real file and every other
+/// setup-shellcheck step stay as it is.
+fn shellcheck_edited(nth: usize, edit: &dyn Fn(&mut Value)) -> String {
+    let original = yaml::parse(CI_WORKFLOW, &meta::repo().read(CI_WORKFLOW))
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    let steps = shellcheck_steps(&original);
+    assert!(
+        steps.len() > nth,
+        "{CI_WORKFLOW} has {} {SETUP_SHELLCHECK} steps",
+        steps.len()
+    );
+    let mut document = original.clone();
+    let (job, at) = &steps[nth];
+    edit(&mut document["jobs"][job]["steps"][*at]["with"]);
+    assert_ne!(document, original, "the edit changed nothing");
+    for (other, (job, at)) in steps.iter().enumerate() {
+        if other != nth {
+            assert_eq!(
+                document["jobs"][job]["steps"][*at], original["jobs"][job]["steps"][*at],
+                "step {other} changed"
+            );
+        }
+    }
+    document.to_string()
+}
+
+/// Each edit of the real ci.yaml is exactly one problem, whose message holds `want`.
+fn assert_one_ci_problem(name: &str, broken: &str, want: &str) {
+    let problems = pin_problems(&|path, content| {
+        if path == CI_WORKFLOW {
+            broken.to_owned()
+        } else {
+            content
+        }
+    });
+    assert_eq!(problems.len(), 1, "{name}: {}", report(&problems));
+    assert!(
+        problems[0].message.contains(want),
+        "{name}: {}",
+        report(&problems)
+    );
+}
+
 /// The negative control of the `ShellCheck` pin, on the real ci.yaml: only the second
-/// setup-shellcheck step changed to another release, with its `sha256` input before its
-/// `version`, is one problem; so is that step without a `version`.
+/// setup-shellcheck step changed to another release, with a `sha256` input beside it, is one
+/// problem; so is that step without a `version`.
 #[test]
 fn every_shellcheck_step_is_read() {
-    let ci = meta::repo().read(CI_WORKFLOW);
-    let step = format!("{SETUP_SHELLCHECK}@");
-    let second = ci.match_indices(&step).nth(1).map_or_else(
-        || panic!("{CI_WORKFLOW} has fewer than two {SETUP_SHELLCHECK} steps"),
-        |(at, _)| at,
+    let sha256 = Value::String("0".repeat(64));
+    assert_one_ci_problem(
+        "another release, with a sha256",
+        &shellcheck_edited(1, &|with| {
+            with["sha256"] = sha256.clone();
+            with["version"] = Value::String("v9.0.0".to_owned());
+        }),
+        "ShellCheck is not one value",
     );
-    let version = repo_meta::pattern(r"(?m)^([ \t]+)version:[ \t]*\S+\n");
-    let found = version
-        .captures_at(&ci, second)
-        .unwrap_or_else(|| panic!("the second {SETUP_SHELLCHECK} step sets no version"));
-    let (whole, indent) = (found.get(0).map_or(0..0, |whole| whole.range()), &found[1]);
-    for (name, input, want) in [
-        (
-            "another release, sha256 first",
-            format!(
-                "{indent}sha256: {}\n{indent}version: v9.0.0\n",
-                "0".repeat(64)
-            ),
-            "ShellCheck is not one value",
-        ),
-        (
-            "no version",
-            format!("{indent}sha256: {}\n", "0".repeat(64)),
-            "sets no version",
-        ),
-    ] {
-        let mut broken = ci.clone();
-        broken.replace_range(whole.clone(), &input);
-        assert_eq!(
-            broken[..second],
-            ci[..second],
-            "{name}: the first step changed"
-        );
-        let problems = pin_problems(&|path, content| {
-            if path == CI_WORKFLOW {
-                broken.clone()
-            } else {
-                content
-            }
-        });
-        assert_eq!(problems.len(), 1, "{name}: {}", report(&problems));
-        assert!(
-            problems[0].message.contains(want),
-            "{name}: {}",
-            report(&problems)
-        );
-    }
+    assert_one_ci_problem(
+        "no version",
+        &shellcheck_edited(1, &|with| {
+            with["sha256"] = sha256.clone();
+            with.as_object_mut()
+                .unwrap_or_else(|| panic!("the step has no with"))
+                .remove("version")
+                .unwrap_or_else(|| panic!("the step sets no version"));
+        }),
+        "sets no version",
+    );
+}
+
+/// The negative control of the version's form, on the real ci.yaml: setup-shellcheck takes
+/// `vMAJOR.MINOR.PATCH`, so one step's version without its `v`, the same release, is refused.
+#[test]
+fn a_shellcheck_version_without_its_v_is_refused() {
+    assert_one_ci_problem(
+        "no v",
+        &shellcheck_edited(0, &|with| {
+            let version = with["version"].as_str().unwrap_or_default().to_owned();
+            let release = version
+                .strip_prefix('v')
+                .unwrap_or_else(|| panic!("the version {version:?} has no v"));
+            with["version"] = Value::String(release.to_owned());
+        }),
+        "want vMAJOR.MINOR.PATCH",
+    );
 }
 
 /// Whether `node` or anything in it has a Trivy version key (`trivy-version`, `TRIVY_VERSION`),
