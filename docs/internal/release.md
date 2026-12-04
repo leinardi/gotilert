@@ -152,8 +152,8 @@ The run has five jobs:
 3. **`audit`**, alongside the two: `cargo deny check` (advisories, licences, bans and sources), the
    one time-sensitive check of the code, since advisories are published every day. It needs nothing
    and nothing needs it, so it runs while the release job builds and costs the release almost no
-   time: the release job waits for it (`require-job-success`) only right before its first step that
-   publishes anything, and stops unless it passed.
+   time: the release job waits for it (`require-job-success`) only right before its last look at
+   the remote tags, ahead of its first step that publishes anything, and stops unless it passed.
 4. **`build`**, after `ci-green`: the release binaries for every shipped platform, with
    `make rust-release-binaries`, the make target CI builds them with, and the pinned Rust (on a
    recovery, the one the tag records). The build runs the dependencies' build scripts and

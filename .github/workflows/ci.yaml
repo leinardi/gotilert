@@ -368,14 +368,6 @@ jobs:
             exit 1
           fi
 
-      - name: Log in to Docker Hardened Images (dhi.io)
-        if: steps.dhi.outputs.available == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: dhi.io
-          username: leinardi
-          password: ${{ secrets.DHI_TOKEN }}
-
       - name: Set up Rust
         if: steps.dhi.outputs.available == 'true'
         run: rustup toolchain install --no-self-update
@@ -418,6 +410,16 @@ jobs:
           GIT_COMMIT: ${{ steps.stamp.outputs.commit }}
           BUILD_DATE: ${{ steps.stamp.outputs.date }}
         run: make rust-release-binaries GIT_VERSION="${GIT_VERSION}" GIT_COMMIT="${GIT_COMMIT}" BUILD_DATE="${BUILD_DATE}"
+
+      # After the binaries: the Cargo build runs dependency code, and the dhi.io credential is not
+      # in Docker's credential store until it is done.
+      - name: Log in to Docker Hardened Images (dhi.io)
+        if: steps.dhi.outputs.available == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: dhi.io
+          username: leinardi
+          password: ${{ secrets.DHI_TOKEN }}
 
       # The arm64 image runs on the amd64 runner through binfmt emulation. The registered emulator
       # image is pinned by index digest, because the action's default is the moving `latest` tag.

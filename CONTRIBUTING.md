@@ -13,6 +13,8 @@
 - [ShellCheck](https://github.com/koalaman/shellcheck) on PATH, at the release CI's
   `setup-shellcheck` steps pin (`.github/workflows/ci.yaml`): droast's required ShellCheck bridge
   runs it.
+- [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (`cargo install --locked cargo-deny`): the
+  `cargo-deny` hook and `make audit-deps` run it.
 - [jq](https://jqlang.org/) on PATH: `meta/tests/ci_gates.rs` runs the `ci-result` aggregator's
   own jq filter, so `make verify` fails without it.
 
@@ -22,7 +24,9 @@
 make verify             # build, rustfmt, clippy, every test (meta-tests included) and rustdoc
 make rust-run           # run the gateway with examples/gotilert.yaml
 make audit-deps         # cargo-deny against the RustSec advisories (network required)
-make rust-release-dist  # the static release binaries into dist/ (make rust-zigbuild-install first)
+make rust-zigbuild-install                          # once: the pinned zig and cargo-zigbuild
+export PATH="$PWD/target/zigbuild-tools/bin:$PATH"  # where rust-release-dist looks for them
+make rust-release-dist  # the static release binaries into dist/
 make image-build-test   # the image from those binaries, then scripts/image-test.sh on it
 make docker-build       # the image's default target, which compiles the binary itself
 ```

@@ -29,9 +29,8 @@ DOCKER_RUN_PORT ?= 8008
 # The image reads /etc/gotilert/config.yaml, where the config file is mounted: no flag is needed.
 DOCKER_RUN_ARGS ?=
 
-# Local config file to mount into the container: the image test's fixture until the example moves
-# to the 2.x format at the cutover.
-CONFIG_FILE ?= deployments/docker/config.yaml
+# Local config file to mount into the container
+CONFIG_FILE ?= examples/gotilert.yaml
 CONFIG_FILE_ABS := $(abspath $(CONFIG_FILE))
 
 .PHONY: docker-run
