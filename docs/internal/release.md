@@ -59,7 +59,7 @@ Run the **Release gotilert** workflow from the Actions tab (or
 - `dry_run`: boolean, default `false`. See [Dry runs](#dry-runs).
 
 Dispatch it once CI has run on the commit's push to `main`: the `ci-green` job waits for the run
-for up to 30 minutes, and fails if it did not pass
+for up to 60 minutes, and fails if it did not pass
 ([What CI proves](#what-ci-proves)).
 
 **One release runs at a time.** The workflow takes a `release` concurrency group with
@@ -102,9 +102,10 @@ Everything else (`build`, `chore`, `ci`, `docs`, `perf`, `refactor`, `revert`, `
 bumps nothing, so a performance improvement, refactor or revert that users should receive is
 committed as a `fix` (or `feat`). When no commit since the last release is a `feat`, a `fix` or a
 breaking change, a run with no version **fails** with "nothing to bump". Dependabot's updates of
-production crates and of the image's base (`dhi.io/static`) are committed as `fix(deps)`, so either
-alone is enough for a patch release; its dev-dependency (test-only), GitHub Actions and pre-commit
-updates stay `chore(deps)` and bump nothing.
+crates and of the image's base (`dhi.io/static`) are committed as `fix(deps)`, so either alone is
+enough for a patch release. That includes a test-only crate: Dependabot cannot tell Cargo's
+dev-dependencies apart. Its GitHub Actions and pre-commit updates stay `chore(deps)` and bump
+nothing.
 
 Whether derived or typed, the version must be **higher than every version already released**: tags
 here are immutable, so publishing a `v1.9.9` after `v1.10.0` would create a permanent lower tag. The
@@ -241,10 +242,11 @@ being released:
   attempt.
 - **The code was tested on that commit.** `ci-result` needs the `rust` job (rustfmt, clippy, the
   tests, the docs and cargo-deny) and `pre-commit-all` (every hook on every file).
-- **The packaging was tested on that commit.** `ci-result` needs the `image` job, which runs on
-  every pull request and every push, with no path filter. It builds the static binaries with
-  `make rust-release-binaries`, the release's own make target, then the `prebuilt` image target
-  from them for both platforms:
+- **The packaging was tested on that commit.** `ci-result` needs the `static-binaries` and `image`
+  jobs, which run on every pull request and every push, with no path filter. `static-binaries`
+  builds the static binaries with `make rust-release-binaries`, the release's own make target, in a
+  job that holds no secret; `image` takes them as an artifact, logs in to `dhi.io` and builds the
+  `prebuilt` image target from them for both platforms:
   - **linux/amd64, the full suite** (`scripts/image-test.sh --tier full`): the image is the
     platform's; its binary is the `dist/` binary just built, byte for byte; the container, started
     with the image test's configuration at the default path, logs the stamps in its startup line
@@ -494,8 +496,8 @@ gotilert's module of `stacks/github-repos/repos.tf`, never by hand or with
 
 The check to require is `ci-result`, set there as
 `default_branch_required_checks = ["ci-result"]`. `ci-result` needs every other job of `ci.yaml`
-(`pre-commit-all`, `conventional-commits`, `rust` and `image`) and fails unless each one
-succeeded; `conventional-commits` alone may be skipped, off pull requests. A new
+(`pre-commit-all`, `conventional-commits`, `rust`, `static-binaries` and `image`) and fails unless
+each one succeeded; `conventional-commits` alone may be skipped, off pull requests. A new
 `ci.yaml` job therefore becomes required by joining `ci-result`'s `needs`, not the ruleset, and
 GitHub counting a skipped required job as passing is why the jobs themselves are not listed.
 The reviewdog annotation jobs (`actionlint`, `pre-commit-hooks`, `markdownlint`, `shellcheck`,

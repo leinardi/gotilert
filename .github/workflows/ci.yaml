@@ -322,19 +322,96 @@ jobs:
   # release builds the same target from the same make target on the same base tag, and runs only
   # the short smoke tier of the same script (docs/internal/release.md, "What CI proves").
   #
+  # The static release binaries the image job packages, built in a job that holds no secret: the
+  # Cargo build runs dependency code (build scripts, proc macros), and the dhi.io credential lives
+  # only in the image job, which starts from a fresh checkout and takes the binaries as an artifact.
+  static-binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # What dtolnay/rust-toolchain exported to every later step of the job.
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+    outputs:
+      version: ${{ steps.stamp.outputs.version }}
+      commit: ${{ steps.stamp.outputs.commit }}
+      date: ${{ steps.stamp.outputs.date }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: rustup toolchain install --no-self-update
+
+      # Its own key: the musl targets and the remapped paths build other units than the rust job.
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
+          key: static
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The versions the Makefile pins and the Dockerfile's build stage copies
+      # (meta/tests/toolchain.rs), as the release.
+      - name: Set up cargo-zigbuild
+        uses: leinardi/gh-composite-actions/setup-zigbuild@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+        with:
+          zig-version: 0.17.0
+          cargo-zigbuild-version: 0.24.0
+          # Written out, not the action's defaults: a bump of the action cannot move them, and
+          # meta/tests/toolchain.rs holds them to the Makefile's x86_64 pins.
+          zig-sha256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+          cargo-zigbuild-sha256: 52be2cb85ad3875682564a29bac1832b2ab3db68b1c504765c92d5249cc9b96f
+
+      # The release's stamps, in the release's format: a version, the commit's first seven
+      # characters and its commit date.
+      - name: Read the stamps
+        id: stamp
+        run: |
+          set -euo pipefail
+          {
+            echo "version=v0.0.0-ci"
+            echo "commit=$(git rev-parse HEAD | cut -c1-7)"
+            echo "date=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)"
+          } >>"${GITHUB_OUTPUT}"
+
+      - name: Build the static release binaries
+        env:
+          GIT_VERSION: ${{ steps.stamp.outputs.version }}
+          GIT_COMMIT: ${{ steps.stamp.outputs.commit }}
+          BUILD_DATE: ${{ steps.stamp.outputs.date }}
+        run: make rust-release-binaries GIT_VERSION="${GIT_VERSION}" GIT_COMMIT="${GIT_COMMIT}" BUILD_DATE="${BUILD_DATE}"
+
+      - name: Upload the static release binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: static-binaries
+          path: |
+            dist/gotilert-linux-amd64
+            dist/gotilert-linux-arm64
+          if-no-files-found: error
+          retention-days: 1
+
   # Never skipped on a push or a dispatch: release.yaml gates on ci-result of the exact commit it
   # releases, and only this job on that commit proves its packaging. The prebuilt target never
   # touches dhi.io/rust, but its base, dhi.io/static, needs a dhi.io login. A pull request from a
   # fork gets no secret: there the job says so in a notice and checks nothing, and the push to main
   # after the merge runs it in full. Anywhere else a missing secret fails the job.
   image:
+    needs: static-binaries
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       HAS_DHI_TOKEN: ${{ secrets.DHI_TOKEN != '' }}
-      # What dtolnay/rust-toolchain exported to every later step of the job.
-      CARGO_INCREMENTAL: "0"
-      CARGO_TERM_COLOR: always
+      # The stamps the static-binaries job compiled in, which the image test expects.
+      GIT_VERSION: ${{ needs.static-binaries.outputs.version }}
+      GIT_COMMIT: ${{ needs.static-binaries.outputs.commit }}
+      BUILD_DATE: ${{ needs.static-binaries.outputs.date }}
 
     steps:
       - name: Checkout
@@ -368,55 +445,18 @@ jobs:
             exit 1
           fi
 
-      - name: Set up Rust
+      # Artifacts do not keep the executable bit.
+      - name: Download the static release binaries
         if: steps.dhi.outputs.available == 'true'
-        run: rustup toolchain install --no-self-update
-
-      # Its own key: the musl targets and the remapped paths build other units than the rust job.
-      - name: Cache the Rust build
-        if: steps.dhi.outputs.available == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          shared-key: ci
-          key: static
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          name: static-binaries
+          path: dist
 
-      # The versions the Makefile pins and the Dockerfile's build stage copies
-      # (meta/tests/toolchain.rs), as the release.
-      - name: Set up cargo-zigbuild
+      - name: Make the binaries executable
         if: steps.dhi.outputs.available == 'true'
-        uses: leinardi/gh-composite-actions/setup-zigbuild@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
-        with:
-          zig-version: 0.17.0
-          cargo-zigbuild-version: 0.24.0
-          # Written out, not the action's defaults: a bump of the action cannot move them, and
-          # meta/tests/toolchain.rs holds them to the Makefile's x86_64 pins.
-          zig-sha256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
-          cargo-zigbuild-sha256: 52be2cb85ad3875682564a29bac1832b2ab3db68b1c504765c92d5249cc9b96f
+        run: chmod 0755 dist/gotilert-linux-amd64 dist/gotilert-linux-arm64
 
-      # The release's stamps, in the release's format: a version, the commit's first seven
-      # characters and its commit date.
-      - name: Read the stamps
-        id: stamp
-        if: steps.dhi.outputs.available == 'true'
-        run: |
-          set -euo pipefail
-          {
-            echo "version=v0.0.0-ci"
-            echo "commit=$(git rev-parse HEAD | cut -c1-7)"
-            echo "date=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)"
-          } >>"${GITHUB_OUTPUT}"
-
-      - name: Build the static release binaries
-        if: steps.dhi.outputs.available == 'true'
-        env:
-          GIT_VERSION: ${{ steps.stamp.outputs.version }}
-          GIT_COMMIT: ${{ steps.stamp.outputs.commit }}
-          BUILD_DATE: ${{ steps.stamp.outputs.date }}
-        run: make rust-release-binaries GIT_VERSION="${GIT_VERSION}" GIT_COMMIT="${GIT_COMMIT}" BUILD_DATE="${BUILD_DATE}"
-
-      # After the binaries: the Cargo build runs dependency code, and the dhi.io credential is not
-      # in Docker's credential store until it is done.
       - name: Log in to Docker Hardened Images (dhi.io)
         if: steps.dhi.outputs.available == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -437,10 +477,6 @@ jobs:
       # No layer cache: the prebuilt target is the base plus one COPY.
       - name: Build and test the linux/amd64 image (full suite)
         if: steps.dhi.outputs.available == 'true'
-        env:
-          GIT_VERSION: ${{ steps.stamp.outputs.version }}
-          GIT_COMMIT: ${{ steps.stamp.outputs.commit }}
-          BUILD_DATE: ${{ steps.stamp.outputs.date }}
         run: |
           set -euo pipefail
           stamps=(GIT_VERSION="${GIT_VERSION}" GIT_COMMIT="${GIT_COMMIT}" BUILD_DATE="${BUILD_DATE}")
@@ -448,10 +484,6 @@ jobs:
 
       - name: Build and test the linux/arm64 image (reduced suite, QEMU)
         if: steps.dhi.outputs.available == 'true'
-        env:
-          GIT_VERSION: ${{ steps.stamp.outputs.version }}
-          GIT_COMMIT: ${{ steps.stamp.outputs.commit }}
-          BUILD_DATE: ${{ steps.stamp.outputs.date }}
         run: |
           set -euo pipefail
           stamps=(GIT_VERSION="${GIT_VERSION}" GIT_COMMIT="${GIT_COMMIT}" BUILD_DATE="${BUILD_DATE}")
@@ -468,6 +500,7 @@ jobs:
       - pre-commit-all
       - conventional-commits
       - rust
+      - static-binaries
       - image
     runs-on: ubuntu-latest
     timeout-minutes: 5

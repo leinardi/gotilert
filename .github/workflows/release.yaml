@@ -469,8 +469,11 @@ jobs:
           git tag -a "$TAG" -F "$RUNNER_TEMP/tag-message.txt"
 
       # The platforms release-mode asks to rebuild come from the build job's artifact.
+      # Only from a build that succeeded in this attempt: "Re-run all jobs" keeps the run, and with
+      # it an earlier attempt's artifact of the same name, which a failed rebuild must not publish.
+      # Skipped, a rebuild finds no binary and stops before anything is published.
       - name: Download the built binaries
-        if: steps.mode.outputs.rebuild != ''
+        if: steps.mode.outputs.rebuild != '' && needs.build.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-binaries-${{ needs.guard.outputs.tag }}

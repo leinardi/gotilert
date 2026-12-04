@@ -95,9 +95,9 @@ Two workspace members, listed explicitly in the root `Cargo.toml`, both under th
   cargo-zigbuild, and `prebuilt`, which COPYs the release binary from the `dist` build context),
   its `Dockerfile.dockerignore` (the context is the repository root), the image test's
   `config.yaml` and a compose example.
-- `.github/workflows/` — `ci.yaml` (`pre-commit-all`, `rust`, `image`, `conventional-commits`
-  and the `ci-result` aggregator; the reviewdog jobs on pull requests), `release.yaml` (`guard`,
-  `ci-green`, `audit`, `release`; [`docs/internal/release.md`](docs/internal/release.md)),
+- `.github/workflows/` — `ci.yaml` (`pre-commit-all`, `rust`, `static-binaries`, `image`,
+  `conventional-commits` and the `ci-result` aggregator; the reviewdog jobs on pull requests),
+  `release.yaml` (`dependabot`, `guard`, `ci-green`, `audit`, `build`, `release`; [`docs/internal/release.md`](docs/internal/release.md)),
   `scheduled-scan.yaml` and `pre-commit-warmup.yaml`. Shared steps come from
   [gh-composite-actions](https://github.com/leinardi/gh-composite-actions), pinned by SHA.
   `.trivyignore.yaml` holds the scans' accepted findings.

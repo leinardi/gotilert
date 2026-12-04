@@ -76,19 +76,14 @@ updates:
       default-days: 7
     labels: ["dependencies", "ci"]
     # fix, not chore: the release version is derived from commit types, so a crate bump (security
-    # fixes included) produces a patch release. Dev-dependencies (test clients) never reach the
-    # binary, so their bumps are chore(deps) and in a group of their own: one grouped PR carries a
-    # single prefix, so mixing them would release a binary that did not change.
+    # fixes included) produces a patch release. Dependabot cannot tell Cargo's dev-dependencies
+    # apart (neither prefix-development nor a group's dependency-type supports cargo), so a bump of
+    # a test-only crate is fix(deps) too and releases a binary that did not change: accepted, as
+    # the price of never holding back a fix that does reach it.
     commit-message:
       prefix: "fix(deps)"
-      prefix-development: "chore(deps)"
     open-pull-requests-limit: 5
     groups:
       cargo-crates:
-        dependency-type: "production"
-        patterns:
-          - "*"
-      cargo-dev-crates:
-        dependency-type: "development"
         patterns:
           - "*"
