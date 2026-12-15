@@ -300,6 +300,16 @@ to the paths or purls it was found in, with a statement saying why and an expiry
 enforces. When an entry expires, bump what carries the fix if it is out, otherwise extend the date
 with a fresh reason.
 
+Extend by about a month: a two-week renewal is due again within a week. The scheduled scan does the
+routine part: once an entry expires within ten days, its `ignorefile` job (gh-composite-actions'
+`trivyignore-refresh`) scans both platform images of `:latest` and of the Dockerfile's base with the
+latest Trivy, without the ignore file, and opens a pull request that drops the entries no longer
+needed and extends the rest by 30 days; it never adds one. Review it (a
+statement may name an outdated version) and merge it. The pull request is opened with a GitHub App
+token (repository variable `TRIVYIGNORE_APP_CLIENT_ID`, secret `TRIVYIGNORE_APP_PRIVATE_KEY`; the
+App needs contents and pull requests write), since one opened with `GITHUB_TOKEN` starts no
+`pull_request` workflow and `ci-result` would never report on it.
+
 The binary is not built with `cargo auditable`, so Trivy cannot see its crates; cargo-deny, in the
 `audit` job and CI, is the check for them.
 
