@@ -4,6 +4,7 @@ name: Scheduled scan
 # people pull and the dependencies on main are scanned again every week, with the release's own
 # gates: trivy-gate (the latest Trivy, fixable HIGH and CRITICAL findings, .trivyignore.yaml) and
 # cargo-deny. A failure fails the run, which is what makes it visible: fix it with a new release.
+# An exception about to expire gets a pull request that refreshes it.
 on:
   schedule:
     # Mondays, 06:17 UTC: off the hour, when scheduled runs pile up.
@@ -71,6 +72,61 @@ jobs:
         with:
           image: ${{ env.IMAGE_REPO }}@${{ steps.latest.outputs.arm64 }}
           platform: linux/arm64
+
+  # Trivy enforces each .trivyignore.yaml entry's expired_at: on that date the finding fails the
+  # release and this scan again. Once an entry expires within ten days (more than the week between
+  # runs), trivyignore-refresh scans both platform images of :latest with the latest Trivy, without
+  # the ignore file, and opens a pull request that drops the entries no image needs any more, trims
+  # their paths, and extends the rest by 30 days. With no entry due it does nothing. It runs beside
+  # the scan, not after it, since a failing scan is when the entries matter. Only on main: the pull
+  # request is based on the commit the refresh read.
+  ignorefile:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the latest release
+        id: latest
+        run: |
+          set -euo pipefail
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE_REPO:latest" --format '{{json .Manifest}}' | jq -r '.digest')
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "$IMAGE_REPO:latest resolves to '$DIGEST', not an index digest." >&2
+            exit 1
+          fi
+          {
+            echo "images<<EOF"
+            for platform in ${PLATFORMS//,/ }; do
+              echo "$IMAGE_REPO@$DIGEST $platform"
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # One opened with GITHUB_TOKEN starts no pull_request workflow, so ci-result would never
+      # report on it.
+      - name: Create the pull request token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.TRIVYIGNORE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TRIVYIGNORE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Refresh the .trivyignore.yaml exceptions
+        uses: leinardi/gh-composite-actions/trivyignore-refresh@2562d7531fa25891080f01033b93173a618a0588 # unreleased: PR #17, move to v1.5.0
+        with:
+          github-token: ${{ steps.token.outputs.token }}
+          images: ${{ steps.latest.outputs.images }}
+          window-days: "10"
+          extend-days: "30"
+          commit-message: "ci(release): refresh the expiring Trivy exceptions"
 
   dependencies:
     runs-on: ubuntu-latest
