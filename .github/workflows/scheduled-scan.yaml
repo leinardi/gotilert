@@ -75,8 +75,8 @@ jobs:
 
   # Trivy enforces each .trivyignore.yaml entry's expired_at: on that date the finding fails the
   # release and this scan again. Once an entry expires within ten days (more than the week between
-  # runs), trivyignore-refresh scans both platform images of :latest with the latest Trivy, without
-  # the ignore file, and opens a pull request that drops the entries no image needs any more, trims
+  # runs), trivyignore-refresh scans both platform images of :latest and of the Dockerfile's base
+  # with the latest Trivy, without the ignore file, and opens a pull request that drops the entries no image needs any more, trims
   # their paths, and extends the rest by 30 days. With no entry due it does nothing. It runs beside
   # the scan, not after it, since a failing scan is when the entries matter. Only on main: the pull
   # request is based on the commit the refresh read.
@@ -91,7 +91,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve the latest release
+      # The base, dhi.io/static, needs a login.
+      - name: Log in to Docker Hardened Images (dhi.io)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: dhi.io
+          username: leinardi
+          password: ${{ secrets.DHI_TOKEN }}
+
+      # Both platform images of the latest release, and of the base the next release builds on
+      # (the Dockerfile names it by tag; it is resolved here to its digest), so an entry either
+      # still needs is kept.
+      - name: List the images the entries cover
         id: latest
         run: |
           set -euo pipefail
@@ -100,10 +111,21 @@ jobs:
             echo "$IMAGE_REPO:latest resolves to '$DIGEST', not an index digest." >&2
             exit 1
           fi
+          BASE=$(sed -nE 's/^FROM[[:space:]]+([^[:space:]-][^[:space:]]*)[[:space:]]+AS[[:space:]]+base[[:space:]]*$/\1/Ip' deployments/docker/Dockerfile)
+          if [ "$(grep -c . <<<"$BASE")" -ne 1 ]; then
+            echo "The Dockerfile must have exactly one 'FROM <image>:<tag> AS base' line (found: ${BASE:-none})." >&2
+            exit 1
+          fi
+          BASE_DIGEST=$(docker buildx imagetools inspect "$BASE" --format '{{json .Manifest}}' | jq -r '.digest')
+          if ! [[ "$BASE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "$BASE resolves to '$BASE_DIGEST', not an index digest." >&2
+            exit 1
+          fi
           {
             echo "images<<EOF"
             for platform in ${PLATFORMS//,/ }; do
               echo "$IMAGE_REPO@$DIGEST $platform"
+              echo "${BASE%:*}@$BASE_DIGEST $platform"
             done
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
@@ -120,7 +142,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Refresh the .trivyignore.yaml exceptions
-        uses: leinardi/gh-composite-actions/trivyignore-refresh@2562d7531fa25891080f01033b93173a618a0588 # unreleased: PR #17, move to v1.5.0
+        uses: leinardi/gh-composite-actions/trivyignore-refresh@bd35ac9d993a9693c8b189b65aa6922b77058a59 # unreleased: PR #17, move to v1.5.0
         with:
           github-token: ${{ steps.token.outputs.token }}
           images: ${{ steps.latest.outputs.images }}
