@@ -76,10 +76,10 @@ jobs:
   # Trivy enforces each .trivyignore.yaml entry's expired_at: on that date the finding fails the
   # release and this scan again. Once an entry expires within ten days (more than the week between
   # runs), trivyignore-refresh scans both platform images of :latest and of the Dockerfile's base
-  # with the latest Trivy, without the ignore file, and opens a pull request that drops the entries no image needs any more, trims
-  # their paths, and extends the rest by 30 days. With no entry due it does nothing. It runs beside
-  # the scan, not after it, since a failing scan is when the entries matter. Only on main: the pull
-  # request is based on the commit the refresh read.
+  # with the latest Trivy, without the ignore file, and opens a pull request that drops the entries
+  # no image needs any more and extends the rest by 30 days. With no entry due it does nothing. It
+  # runs beside the scan, not after it, since a failing scan is when the entries matter. Only on
+  # main: the pull request is based on the commit the refresh read.
   ignorefile:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

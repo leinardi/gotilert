@@ -304,7 +304,7 @@ Extend by about a month: a two-week renewal is due again within a week. The sche
 routine part: once an entry expires within ten days, its `ignorefile` job (gh-composite-actions'
 `trivyignore-refresh`) scans both platform images of `:latest` and of the Dockerfile's base with the
 latest Trivy, without the ignore file, and opens a pull request that drops the entries no longer
-needed, trims their paths, and extends the rest by 30 days; it never adds one. Review it (a
+needed and extends the rest by 30 days; it never adds one. Review it (a
 statement may name an outdated version) and merge it. The pull request is opened with a GitHub App
 token (repository variable `TRIVYIGNORE_APP_CLIENT_ID`, secret `TRIVYIGNORE_APP_PRIVATE_KEY`; the
 App needs contents and pull requests write), since one opened with `GITHUB_TOKEN` starts no
