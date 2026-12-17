@@ -156,9 +156,11 @@ The ones to keep in mind while writing code:
 - **Only `changes` decides a skip, and it fails closed.** Beside the event-based skips
   (`conventional-commits` and the reviewdog jobs run on pull requests only), a CI job may be
   skipped only on an explicit lowercase `false` from `scripts/ci-changes.sh` (ci.yaml's `changes`
-  job): from the checked-out merge commit on a pull request, from `before` to `HEAD` on a push.
-  Only a change to a dependency input, a diff it cannot establish or a failed `changes` job runs
-  `audit` on a push or a pull request, and a
+  job): from the checked-out merge commit on a pull request, from `before` to `HEAD` on a push. A
+  pull request with any path outside its documentation list runs `rust`, `static-binaries` and
+  `image`; a push always does. `image` follows `static-binaries` through its `needs` (a job
+  condition reads only its direct needs). Only a change to a dependency input, a diff it cannot
+  establish or a failed `changes` job runs `audit` on a push or a pull request, and a
   manual dispatch always runs it. A missing output never skips a job; a malformed one (`FALSE`,
   which GitHub's case-insensitive condition reads as `false`) can skip it, but cannot make the skip
   pass: `ci-result`'s jq compares case-sensitively. A path added to its documentation list that

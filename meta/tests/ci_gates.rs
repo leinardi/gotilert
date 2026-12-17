@@ -94,10 +94,20 @@ const DEPS_CONDITION: &str = "${{ !cancelled() && ((github.event_name != 'pull_r
                               && github.event_name != 'push') || needs.changes.result != 'success' \
                               || needs.changes.outputs.deps != 'false') }}";
 
+/// The condition of the jobs a documentation-only pull request cannot affect (`rust` and
+/// `static-binaries`; `image` follows `static-binaries` through its `needs`): only a pull request
+/// for which the changes job wrote `code=false` skips them.
+const CODE_CONDITION: &str =
+    "github.event_name != 'pull_request' || needs.changes.outputs.code != 'false'";
+
+/// The jobs [`CODE_CONDITION`] skips, directly or through their `needs`, which ci-result accepts
+/// as skipped on a documentation-only pull request.
+const CODE_GATES: [&str; 3] = ["rust", "static-binaries", "image"];
+
 /// The one condition each hook runner may carry beyond `pre-commit-all`'s: the changes job's
 /// decision that the change cannot affect what the hook checks. Any other condition could leave a
 /// change with the hook run by nothing.
-const RUNNER_CONDITIONS: &[(&str, &str)] = &[("audit", DEPS_CONDITION)];
+const RUNNER_CONDITIONS: &[(&str, &str)] = &[("audit", DEPS_CONDITION), ("rust", CODE_CONDITION)];
 
 /// The script that decides, for the changes job, what a change can affect.
 const CHANGES_SCRIPT: &str = "scripts/ci-changes.sh";
@@ -319,7 +329,11 @@ fn a_runner_that_skips_pull_requests_is_refused() {
     let job = workflow["jobs"]["rust"]
         .as_object_mut()
         .unwrap_or_else(|| panic!("ci.yaml has no rust job"));
-    assert!(job.insert("if".to_owned(), push_only).is_none());
+    let recorded = job.insert("if".to_owned(), push_only);
+    assert_eq!(
+        recorded.as_ref().and_then(Value::as_str),
+        Some(CODE_CONDITION)
+    );
     let problems = runner_problems(&workflow);
     let rust_hooks = GATES
         .skipped_hook_runners
@@ -401,7 +415,8 @@ fn ci_structure_rules() {
     );
 }
 /// The aggregator's jq call, which its filter follows.
-const AGGREGATOR_JQ: &str = "jq -r --arg event \"${EVENT}\" --arg deps \"${DEPS}\" '";
+const AGGREGATOR_JQ: &str =
+    "jq -r --arg event \"${EVENT}\" --arg code \"${CODE}\" --arg deps \"${DEPS}\" '";
 
 /// The ci-result step's whole `run` script, read from ci.yaml: the one `run` step that calls the
 /// aggregator's jq filter.
@@ -457,15 +472,24 @@ fn needs(needed: &[String], overrides: &[(&str, &str)]) -> String {
     format!("{{{}}}", entries.join(", "))
 }
 
-/// The jobs the filter reports as failed, for `event`, the changes job's `deps` and `needs`.
+/// The jobs the filter reports as failed, for `event`, the changes job's `deps` and `needs`, on a
+/// change that is not documentation alone (`code=true`).
+fn failed(filter: &str, event: &str, deps: &str, needs: &str) -> String {
+    failed_with(filter, event, "true", deps, needs)
+}
+
+/// The jobs the filter reports as failed, for `event`, the changes job's `code` and `deps`, and
+/// `needs`.
 #[expect(
     clippy::disallowed_methods,
     reason = "the meta-test runs the aggregator's own jq filter"
 )]
-fn failed(filter: &str, event: &str, deps: &str, needs: &str) -> String {
+fn failed_with(filter: &str, event: &str, code: &str, deps: &str, needs: &str) -> String {
     use std::io::Write as _;
     let mut child = std::process::Command::new("jq")
-        .args(["-r", "--arg", "event", event, "--arg", "deps", deps, filter])
+        .args([
+            "-r", "--arg", "event", event, "--arg", "code", code, "--arg", "deps", deps, filter,
+        ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -572,16 +596,23 @@ fn the_aggregator_decides_as_documented() {
 }
 
 /// Whether the aggregator's whole `run` script, run by bash with `NEEDS`, `EVENT` and `DEPS` as
-/// ci.yaml passes them, exits 0.
+/// ci.yaml passes them, and `CODE=true`, exits 0.
+fn aggregator_passes(script: &str, event: &str, deps: &str, needs: &str) -> bool {
+    aggregator_passes_with(script, event, "true", deps, needs)
+}
+
+/// Whether the aggregator's whole `run` script, run by bash with `NEEDS`, `EVENT`, `CODE` and
+/// `DEPS` as ci.yaml passes them, exits 0.
 #[expect(
     clippy::disallowed_methods,
     reason = "the meta-test runs the aggregator's own run script"
 )]
-fn aggregator_passes(script: &str, event: &str, deps: &str, needs: &str) -> bool {
+fn aggregator_passes_with(script: &str, event: &str, code: &str, deps: &str, needs: &str) -> bool {
     let output = std::process::Command::new("bash")
         .args(["-c", script])
         .env("NEEDS", needs)
         .env("EVENT", event)
+        .env("CODE", code)
         .env("DEPS", deps)
         .output()
         .unwrap_or_else(|error| panic!("cannot run bash: {error}"));
@@ -1843,5 +1874,251 @@ fn another_step_writing_the_decision_is_refused() {
                 "{CI_WORKFLOW}: step {here_document} of rust writes code or deps to GITHUB_OUTPUT"
             ),
         ]
+    );
+}
+
+/// The aggregator's own jq filter, read from ci.yaml, on documentation-only pull requests: `rust`,
+/// `static-binaries` and `image` may be skipped only on a pull request for which the changes job
+/// wrote exactly `code=false`; the same skips with `code` true, empty or `FALSE`, or on a push or
+/// a dispatch, fail, and so does any of those jobs failing.
+#[test]
+fn the_aggregator_accepts_only_documented_build_skips() {
+    let workflow = read_yaml(CI_WORKFLOW);
+    let filter = aggregator_filter(&workflow);
+    let needed = needed_jobs(&workflow);
+    for job in CODE_GATES {
+        assert!(needed.iter().any(|need| need == job), "{needed:?}");
+    }
+    let mut docs_only: Vec<(&str, &str)> = CODE_GATES.iter().map(|job| (*job, "skipped")).collect();
+    docs_only.push(("audit", "skipped"));
+    let reported: Vec<String> = needed
+        .iter()
+        .filter(|job| CODE_GATES.contains(&job.as_str()))
+        .map(|job| format!("{job}: skipped"))
+        .collect();
+    let reported = reported.join("\n");
+    for (event, code, want) in [
+        ("pull_request", "false", ""),
+        ("pull_request", "true", reported.as_str()),
+        ("pull_request", "", reported.as_str()),
+        ("pull_request", "FALSE", reported.as_str()),
+        ("push", "false", reported.as_str()),
+        ("workflow_dispatch", "false", reported.as_str()),
+    ] {
+        let mut overrides = docs_only.clone();
+        if event != "pull_request" {
+            overrides.push(("conventional-commits", "skipped"));
+        }
+        if event == "workflow_dispatch" {
+            overrides.retain(|(job, _)| *job != "audit");
+        }
+        assert_eq!(
+            failed_with(&filter, event, code, "false", &needs(&needed, &overrides)),
+            want,
+            "{event}, code={code:?}"
+        );
+    }
+    for job in CODE_GATES {
+        assert_eq!(
+            failed_with(
+                &filter,
+                "pull_request",
+                "false",
+                "true",
+                &needs(&needed, &[(job, "skipped")])
+            ),
+            "",
+            "{job} skipped alone"
+        );
+        for result in ["failure", "cancelled"] {
+            assert_eq!(
+                failed_with(
+                    &filter,
+                    "pull_request",
+                    "false",
+                    "false",
+                    &needs(&needed, &[(job, result)])
+                ),
+                format!("{job}: {result}")
+            );
+        }
+    }
+    for job in ["changes", "pre-commit-all", "conventional-commits"] {
+        assert_eq!(
+            failed_with(
+                &filter,
+                "pull_request",
+                "false",
+                "false",
+                &needs(&needed, &[(job, "skipped")])
+            ),
+            format!("{job}: skipped"),
+            "{job} is never a documentation skip"
+        );
+    }
+}
+
+/// The aggregator's own `run` script exits as its filter decides on documentation-only skips.
+#[test]
+fn the_aggregator_exits_as_it_decides_on_build_skips() {
+    let workflow = read_yaml(CI_WORKFLOW);
+    let script = aggregator_script(&workflow);
+    let needed = needed_jobs(&workflow);
+    let mut skips: Vec<(&str, &str)> = CODE_GATES.iter().map(|job| (*job, "skipped")).collect();
+    skips.push(("audit", "skipped"));
+    let skipped = needs(&needed, &skips);
+    assert!(aggregator_passes_with(
+        &script,
+        "pull_request",
+        "false",
+        "false",
+        &skipped
+    ));
+    for code in ["true", "", "FALSE"] {
+        assert!(
+            !aggregator_passes_with(&script, "pull_request", code, "false", &skipped),
+            "code={code:?}"
+        );
+    }
+}
+
+/// What is wrong with how `workflow` wires the documentation-only skip: `rust` and
+/// `static-binaries` need `changes` and carry exactly [`CODE_CONDITION`]; `image` needs only
+/// `static-binaries` and has no condition; `ci-result` needs `changes` and reads `CODE` from it;
+/// and no job reads `needs.changes` without needing `changes` itself (the `needs` context holds
+/// only a job's direct dependencies, so such a condition would never read the decision).
+fn code_wiring_problems(workflow: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    let jobs = yaml::jobs(workflow);
+    let raw = &workflow["jobs"];
+    let needs_of = |job: &str| {
+        jobs.get(job)
+            .map(|job| job.needs.clone())
+            .unwrap_or_default()
+    };
+    for job in ["rust", "static-binaries"] {
+        if !needs_of(job).iter().any(|need| need == "changes") {
+            problems.push(format!("{job} does not need changes"));
+        }
+        if raw[job]["if"].as_str() != Some(CODE_CONDITION) {
+            problems.push(format!("{job}'s condition is not {CODE_CONDITION}"));
+        }
+    }
+    if needs_of("image") != ["static-binaries"] {
+        problems.push(format!(
+            "image needs {:?}, want only static-binaries",
+            needs_of("image")
+        ));
+    }
+    if raw["image"].get("if").is_some() {
+        problems.push("image has a condition of its own".to_owned());
+    }
+    if !needs_of("ci-result").iter().any(|need| need == "changes") {
+        problems.push("ci-result does not need changes".to_owned());
+    }
+    let code = "${{ needs.changes.outputs.code }}";
+    let reads_code = raw["ci-result"]["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|step| step["env"]["CODE"].as_str() == Some(code) && step["run"].is_string());
+    if !reads_code {
+        problems.push(format!("ci-result does not read CODE from {code}"));
+    }
+    if let Some(definitions) = raw.as_object() {
+        for (job, definition) in definitions {
+            let reads = format!("{definition:?}").contains("needs.changes.");
+            if reads && !needs_of(job).iter().any(|need| need == "changes") {
+                problems.push(format!("{job} reads needs.changes without needing changes"));
+            }
+        }
+    }
+    problems
+}
+
+/// The real ci.yaml wires the documentation-only skip as documented.
+#[test]
+fn the_build_skip_is_wired_as_documented() {
+    let problems = code_wiring_problems(&read_yaml(CI_WORKFLOW));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// The negative controls, on copies of the real ci.yaml, one per rule of [`code_wiring_problems`]:
+/// image given a condition on the changes decision it cannot read, static-binaries no longer
+/// needing changes, rust under another condition, image needing another job, ci-result no longer
+/// needing changes, and ci-result reading `CODE` from another output are each refused.
+#[test]
+fn a_miswired_build_skip_is_refused() {
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let image = workflow["jobs"]["image"]
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("ci.yaml has no image job"));
+    assert!(
+        image
+            .insert("if".to_owned(), Value::String(CODE_CONDITION.to_owned()))
+            .is_none()
+    );
+    assert_eq!(
+        code_wiring_problems(&workflow),
+        [
+            "image has a condition of its own",
+            "image reads needs.changes without needing changes",
+        ]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    workflow["jobs"]["static-binaries"]["needs"] = Value::Array(Vec::new());
+    assert_eq!(
+        code_wiring_problems(&workflow),
+        [
+            "static-binaries does not need changes",
+            "static-binaries reads needs.changes without needing changes",
+        ]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    workflow["jobs"]["rust"]["if"] =
+        Value::String("github.event_name != 'pull_request'".to_owned());
+    assert_eq!(
+        code_wiring_problems(&workflow),
+        [format!("rust's condition is not {CODE_CONDITION}")]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    workflow["jobs"]["image"]["needs"] = Value::Array(vec![
+        Value::String("static-binaries".to_owned()),
+        Value::String("rust".to_owned()),
+    ]);
+    assert_eq!(
+        code_wiring_problems(&workflow),
+        ["image needs [\"static-binaries\", \"rust\"], want only static-binaries"]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let needs = workflow["jobs"]["ci-result"]["needs"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("ci-result needs nothing"));
+    let before = needs.len();
+    needs.retain(|need| need.as_str() != Some("changes"));
+    assert_eq!(needs.len() + 1, before, "ci-result does not need changes");
+    assert_eq!(
+        code_wiring_problems(&workflow),
+        [
+            "ci-result does not need changes",
+            "ci-result reads needs.changes without needing changes",
+        ]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let step = workflow["jobs"]["ci-result"]["steps"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("ci-result has no steps"))
+        .iter_mut()
+        .find(|step| step["env"]["CODE"].is_string())
+        .unwrap_or_else(|| panic!("no ci-result step reads CODE"));
+    step["env"]["CODE"] = Value::String("${{ needs.changes.outputs.deps }}".to_owned());
+    assert_eq!(
+        code_wiring_problems(&workflow),
+        ["ci-result does not read CODE from ${{ needs.changes.outputs.code }}"]
     );
 }

@@ -46,7 +46,9 @@ CI runs the same hooks on every file (`pre-commit-all`), the tests, cargo-deny's
 sources and the image tests on every pull request and every push to `main`
 (`.github/workflows/ci.yaml`); the RustSec advisories run when a change touches the dependencies
 (`Cargo.toml`, `Cargo.lock`, `deny.toml`, the toolchain or the make files) and on a manual
-dispatch. `ci-result` is the one check that stands for all of them.
+dispatch. A pull request that changes only documentation (`docs/`, Markdown files, `.agents/`)
+skips the build, test and image jobs; `pre-commit-all` still lints it. `ci-result` is the one
+check that stands for all of them.
 
 ## Branches and pull requests
 
