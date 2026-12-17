@@ -24,9 +24,10 @@ permissions:
 
 jobs:
   # The authoritative lint gate: every pre-commit hook over every file, with the versions pinned in
-  # .pre-commit-config.yaml. The cargo hooks the rust job below runs the same way are skipped, so a
-  # cold cache does not build the workspace twice: cargo-fmt, cargo-clippy, cargo-doc, cargo-test
-  # and cargo-deny.
+  # .pre-commit-config.yaml. The cargo hooks another job runs the same way are skipped: the rust
+  # job's, so a cold cache does not build the workspace twice (cargo-fmt, cargo-clippy, cargo-doc and
+  # cargo-test), and the audit job's (cargo-deny, whose advisories need the network and fail on
+  # crates a change did not touch).
   pre-commit-all:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -254,9 +255,36 @@ jobs:
           from-ref: ${{ github.event.pull_request.base.sha }}
           to-ref: ${{ github.event.pull_request.head.sha }}
 
+  # What a change can affect, the one place that decides which jobs may skip: scripts/ci-changes.sh,
+  # from the checked-out merge commit on a pull request and from the pushed range on a push. It fails
+  # closed: a diff it cannot establish runs everything, and ci-result accepts a skip only on an
+  # explicit lowercase false from here. fetch-depth 2 holds a pull request's merge commit and both
+  # its parents; on a push the script fetches the before commit itself.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      deps: ${{ steps.changes.outputs.deps }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide what the change can affect
+        id: changes
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: scripts/ci-changes.sh "${GITHUB_EVENT_NAME}" "${GITHUB_OUTPUT}" "${BEFORE}"
+
   # The Rust workspace: the same workspace-wide commands as make verify-rust and the pre-commit hooks,
-  # plus cargo-deny (advisories, licences, bans and sources; the advisory database needs the
-  # network), at the release the release's audit runs. The toolchain matches rust-toolchain.toml.
+  # plus cargo-deny's licences, bans and sources, offline; the advisories are the audit job's. The
+  # toolchain matches rust-toolchain.toml.
   # The tests include the meta crate's. The cache is saved only on main, the one ref whose caches
   # every pull request can restore, under shared-key ci, which pre-commit-all restores too.
   rust:
@@ -308,8 +336,50 @@ jobs:
       - name: Set up cargo-deny
         uses: leinardi/gh-composite-actions/setup-cargo-deny@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
 
-      # The root is a package as well as the workspace, so rust.mk passes --workspace: without it
-      # cargo-deny would check the gateway's graph only, not the meta and testenv crates.
+      # Licences, bans and sources, from the dependencies fetched above: --frozen, so this step never
+      # reaches the network, and an advisory published against a crate nobody touched cannot fail
+      # an unrelated change. The advisories are the audit job's. The root is a package as well as
+      # the workspace, so rust.mk passes --workspace: without it cargo-deny would check the gateway's
+      # graph only, not the meta crate.
+      - name: Check dependencies with cargo-deny (offline)
+        run: make rust-deny-offline
+
+  # Every cargo-deny check, advisories included, at the release the release's audit runs: the
+  # advisory database needs the network. Only a pull request or a push whose diff changes no input
+  # of make rust-deny skips it (deps=false from the changes job); a manual dispatch always runs it,
+  # whatever changes decided, and so does a change whose diff cannot be established or a changes
+  # job that failed (!cancelled() replaces the implicit success(), so a failed classifier is a
+  # reason to audit, never to skip; ci-result still fails on it). Advisories on
+  # untouched dependencies are the release's audit job's and scheduled-scan's, every week.
+  audit:
+    needs: changes
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'push') || needs.changes.result != 'success' || needs.changes.outputs.deps != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # What dtolnay/rust-toolchain exported to every later step of the job.
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # cargo-deny reads the graph through cargo metadata, with the pinned toolchain.
+      - name: Set up Rust
+        run: rustup toolchain install --no-self-update
+
+      # Every locked dependency fetched first, so a dependency that cannot be fetched fails here,
+      # with cargo's own error.
+      - name: Fetch the locked dependencies
+        run: cargo fetch --locked
+
+      - name: Set up cargo-deny
+        uses: leinardi/gh-composite-actions/setup-cargo-deny@addc113a34e0a96ca2e08218380fdecad2fdd230 # v1.4.2
+
+      # The root is a package as well as the workspace, so rust.mk passes --workspace.
       - name: Check dependencies with cargo-deny
         run: make rust-deny
 
@@ -492,16 +562,21 @@ jobs:
           make image-build-test "${stamps[@]}" IMAGE_PLATFORM=linux/arm64 IMAGE_TEST_TIER=reduced
 
   # The one check that stands for the rest, for the branch ruleset to require and for release.yaml
-  # to gate on: GitHub counts a skipped required job as passing, so this job runs always and decides. On a pull request every needed job must succeed; on a push
-  # or a dispatch the pull-request-only conventional-commits job is skipped and the others must
-  # succeed. The reviewdog jobs only annotate pull requests and are not needed: pre-commit-all is
+  # to gate on: GitHub counts a skipped required job as passing, so this job runs always and decides.
+  # Every needed job must succeed, but for two skips: the pull-request-only conventional-commits job
+  # on a push or a dispatch, and the audit job on a pull request or a push for which the changes job
+  # wrote exactly deps=false. jq compares case-sensitively, so a malformed output that GitHub's
+  # case-insensitive condition took for false (FALSE) cannot make that skip pass, and a missing
+  # output never skipped the job. The reviewdog jobs only annotate pull requests and are not needed: pre-commit-all is
   # the gate they annotate for.
   ci-result:
     if: always()
     needs:
+      - changes
       - pre-commit-all
       - conventional-commits
       - rust
+      - audit
       - static-binaries
       - image
     runs-on: ubuntu-latest
@@ -512,16 +587,23 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          DEPS: ${{ needs.changes.outputs.deps }}
         run: |
           set -euo pipefail
-          failed="$(jq -r --arg event "${EVENT}" '
+          failed="$(jq -r --arg event "${EVENT}" --arg deps "${DEPS}" '
             to_entries[]
             | select(.value.result != "success")
             | select(
                 (
-                  $event != "pull_request"
-                  and .key == "conventional-commits"
-                  and .value.result == "skipped"
+                  .value.result == "skipped"
+                  and (
+                    ($event != "pull_request" and .key == "conventional-commits")
+                    or (
+                      .key == "audit"
+                      and ($event == "pull_request" or $event == "push")
+                      and $deps == "false"
+                    )
+                  )
                 ) | not
               )
             | "\(.key): \(.value.result)"

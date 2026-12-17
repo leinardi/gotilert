@@ -27,7 +27,10 @@
 //! needed job runs instead. Adapted from swarm-device-access's `meta/tests/ci_gates.rs`; the checks
 //! are `repo_meta::ci`'s, with this workflow's jobs.
 
+use std::path::Path;
+
 use repo_meta::ci::CiGates;
+use repo_meta::scratch::ScratchRepo;
 use repo_meta::yaml::{self, Value};
 use repo_meta::{report, strings};
 
@@ -51,7 +54,7 @@ const GATES: CiGates<'static> = CiGates {
     ],
     skipped_hook_runners: &[
         ("cargo-test", "rust"),
-        ("cargo-deny", "rust"),
+        ("cargo-deny", "audit"),
         ("cargo-fmt", "rust"),
         ("cargo-clippy", "rust"),
         ("cargo-doc", "rust"),
@@ -61,9 +64,11 @@ const GATES: CiGates<'static> = CiGates {
 /// The gates `ci-result` must need by name, whatever jobs ci.yaml holds: [`GATES`] derives the
 /// gate set from the jobs present, so a gate removed from both the jobs and `needs` would pass it.
 const REQUIRED_GATES: &[&str] = &[
+    "changes",
     "pre-commit-all",
     "conventional-commits",
     "rust",
+    "audit",
     "static-binaries",
     "image",
 ];
@@ -80,6 +85,22 @@ const HOOK_COMMANDS: &[(&str, &str)] = &[
     ),
     ("cargo-doc", "make rust-doc"),
 ];
+
+/// The audit job's condition: only a pull request or a push for which the changes job succeeded and
+/// wrote `deps=false` may skip it; a manual dispatch always runs it, a missing output runs it, and
+/// so does a failed changes job (`!cancelled()` replaces the implicit `success()`, which would
+/// otherwise skip the audit when its classifier failed).
+const DEPS_CONDITION: &str = "${{ !cancelled() && ((github.event_name != 'pull_request' \
+                              && github.event_name != 'push') || needs.changes.result != 'success' \
+                              || needs.changes.outputs.deps != 'false') }}";
+
+/// The one condition each hook runner may carry beyond `pre-commit-all`'s: the changes job's
+/// decision that the change cannot affect what the hook checks. Any other condition could leave a
+/// change with the hook run by nothing.
+const RUNNER_CONDITIONS: &[(&str, &str)] = &[("audit", DEPS_CONDITION)];
+
+/// The script that decides, for the changes job, what a change can affect.
+const CHANGES_SCRIPT: &str = "scripts/ci-changes.sh";
 
 fn parse(file: &str, content: &str) -> Value {
     yaml::parse(file, content).unwrap_or_else(|problem| panic!("{problem}"))
@@ -165,8 +186,9 @@ fn a_gate_removed_from_jobs_and_needs_is_refused() {
 /// trimmed, is the hook's command in [`HOOK_COMMANDS`] (a line of a larger script could sit under
 /// a shell condition): a runner that no longer runs the hook leaves it run by
 /// nothing in CI. The runner must also run it on every event `pre-commit-all` skips it on: the
-/// step carries no `if`, and the job the same `if` as `pre-commit-all` (none, today), so a
-/// push-only runner cannot leave a pull request with the hook run by nothing.
+/// step carries no `if`, and the job the same `if` as `pre-commit-all` (none, today) or exactly
+/// its recorded changes condition in [`RUNNER_CONDITIONS`], so a push-only runner cannot leave a
+/// pull request with the hook run by nothing.
 fn runner_problems(workflow: &Value) -> Vec<String> {
     let jobs = &workflow["jobs"];
     let pre_commit_if = jobs[GATES.pre_commit_job].get("if");
@@ -186,7 +208,10 @@ fn runner_problems(workflow: &Value) -> Vec<String> {
             problems.push(format!("the {runner} job does not run {hook} ({command})"));
             continue;
         };
-        if job.get("if") != pre_commit_if {
+        let recorded = RUNNER_CONDITIONS.iter().any(|&(job_name, condition)| {
+            job_name == runner && job.get("if").and_then(Value::as_str) == Some(condition)
+        });
+        if job.get("if") != pre_commit_if && !recorded {
             problems.push(format!(
                 "the {runner} job runs {hook} under the condition {:?}, where {} has {:?}",
                 job.get("if"),
@@ -210,23 +235,23 @@ fn every_skipped_hook_is_run_by_its_runner() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
-/// The negative control, on a copy of the real ci.yaml without the rust job's cargo-deny step.
+/// The negative control, on a copy of the real ci.yaml without the audit job's cargo-deny step.
 #[test]
 fn a_runner_without_its_hook_is_refused() {
     let mut workflow = read_yaml(CI_WORKFLOW);
-    let steps = workflow["jobs"]["rust"]["steps"]
+    let steps = workflow["jobs"]["audit"]["steps"]
         .as_array_mut()
-        .unwrap_or_else(|| panic!("the rust job has no steps"));
+        .unwrap_or_else(|| panic!("the audit job has no steps"));
     let before = steps.len();
     steps.retain(|step| step["run"].as_str() != Some("make rust-deny"));
     assert_eq!(
         steps.len() + 1,
         before,
-        "the rust job has no make rust-deny step"
+        "the audit job has no make rust-deny step"
     );
     assert_eq!(
         runner_problems(&workflow),
-        ["the rust job does not run cargo-deny (make rust-deny)"]
+        ["the audit job does not run cargo-deny (make rust-deny)"]
     );
 }
 
@@ -236,42 +261,58 @@ fn a_runner_without_its_hook_is_refused() {
 fn a_runner_with_a_wrapped_command_is_refused() {
     let original = read_yaml(CI_WORKFLOW);
     let mut workflow = original.clone();
-    let step = workflow["jobs"]["rust"]["steps"]
+    let step = workflow["jobs"]["audit"]["steps"]
         .as_array_mut()
-        .unwrap_or_else(|| panic!("the rust job has no steps"))
+        .unwrap_or_else(|| panic!("the audit job has no steps"))
         .iter_mut()
         .find(|step| step["run"].as_str() == Some("make rust-deny"))
-        .unwrap_or_else(|| panic!("the rust job has no make rust-deny step"));
+        .unwrap_or_else(|| panic!("the audit job has no make rust-deny step"));
     step["run"] = Value::String(
         "if [ \"$GITHUB_EVENT_NAME\" = push ]; then\n  make rust-deny\nfi\n".to_owned(),
     );
     assert_ne!(workflow, original, "the edit changed nothing");
     assert_eq!(
         runner_problems(&workflow),
-        ["the rust job does not run cargo-deny (make rust-deny)"]
+        ["the audit job does not run cargo-deny (make rust-deny)"]
     );
 }
 
-/// The negative control, on copies of the real ci.yaml: the cargo-deny step made push-only is one
-/// problem, and the whole rust job made push-only is one per hook it runs, though both still hold
-/// the command.
+/// The negative controls, on copies of the real ci.yaml: the cargo-deny step made push-only is one
+/// problem; the audit job under another condition than its recorded one is one problem; and the
+/// whole rust job made push-only is one per hook it runs, though all still hold the command.
 #[test]
 fn a_runner_that_skips_pull_requests_is_refused() {
     let push_only = Value::String("github.event_name == 'push'".to_owned());
 
     let mut workflow = read_yaml(CI_WORKFLOW);
-    let steps = workflow["jobs"]["rust"]["steps"]
+    let steps = workflow["jobs"]["audit"]["steps"]
         .as_array_mut()
-        .unwrap_or_else(|| panic!("the rust job has no steps"));
+        .unwrap_or_else(|| panic!("the audit job has no steps"));
     let step = steps
         .iter_mut()
         .find(|step| step["run"].as_str() == Some("make rust-deny"))
         .and_then(Value::as_object_mut)
-        .unwrap_or_else(|| panic!("the rust job has no make rust-deny step"));
+        .unwrap_or_else(|| panic!("the audit job has no make rust-deny step"));
     assert!(step.insert("if".to_owned(), push_only.clone()).is_none());
     assert_eq!(
         runner_problems(&workflow),
-        ["the rust job runs cargo-deny (make rust-deny) only if \"github.event_name == 'push'\""]
+        ["the audit job runs cargo-deny (make rust-deny) only if \"github.event_name == 'push'\""]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let job = workflow["jobs"]["audit"]
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("ci.yaml has no audit job"));
+    let recorded = job.insert("if".to_owned(), push_only.clone());
+    assert_eq!(
+        recorded.as_ref().and_then(Value::as_str),
+        Some(DEPS_CONDITION)
+    );
+    let problems = runner_problems(&workflow);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("the audit job runs cargo-deny under the condition"),
+        "{problems:?}"
     );
 
     let mut workflow = read_yaml(CI_WORKFLOW);
@@ -280,7 +321,13 @@ fn a_runner_that_skips_pull_requests_is_refused() {
         .unwrap_or_else(|| panic!("ci.yaml has no rust job"));
     assert!(job.insert("if".to_owned(), push_only).is_none());
     let problems = runner_problems(&workflow);
-    assert_eq!(problems.len(), HOOK_COMMANDS.len(), "{problems:?}");
+    let rust_hooks = GATES
+        .skipped_hook_runners
+        .iter()
+        .filter(|(_, runner)| *runner == "rust")
+        .count();
+    assert!(rust_hooks > 0);
+    assert_eq!(problems.len(), rust_hooks, "{problems:?}");
     assert!(
         problems
             .iter()
@@ -354,7 +401,7 @@ fn ci_structure_rules() {
     );
 }
 /// The aggregator's jq call, which its filter follows.
-const AGGREGATOR_JQ: &str = "jq -r --arg event \"${EVENT}\" '";
+const AGGREGATOR_JQ: &str = "jq -r --arg event \"${EVENT}\" --arg deps \"${DEPS}\" '";
 
 /// The ci-result step's whole `run` script, read from ci.yaml: the one `run` step that calls the
 /// aggregator's jq filter.
@@ -376,8 +423,8 @@ fn aggregator_script(workflow: &Value) -> String {
     (*script).to_owned()
 }
 
-/// The ci-result step's jq filter, read from ci.yaml: the text between `jq -r --arg event
-/// "${EVENT}" '` and the closing quote, in the one `run` step that calls it.
+/// The ci-result step's jq filter, read from ci.yaml: the text after [`AGGREGATOR_JQ`] up to the
+/// closing quote, in the one `run` step that calls it.
 fn aggregator_filter(workflow: &Value) -> String {
     let script = aggregator_script(workflow);
     let start = script
@@ -410,15 +457,15 @@ fn needs(needed: &[String], overrides: &[(&str, &str)]) -> String {
     format!("{{{}}}", entries.join(", "))
 }
 
-/// The jobs the filter reports as failed, for `event` and `needs`.
+/// The jobs the filter reports as failed, for `event`, the changes job's `deps` and `needs`.
 #[expect(
     clippy::disallowed_methods,
     reason = "the meta-test runs the aggregator's own jq filter"
 )]
-fn failed(filter: &str, event: &str, needs: &str) -> String {
+fn failed(filter: &str, event: &str, deps: &str, needs: &str) -> String {
     use std::io::Write as _;
     let mut child = std::process::Command::new("jq")
-        .args(["-r", "--arg", "event", event, filter])
+        .args(["-r", "--arg", "event", event, "--arg", "deps", deps, filter])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -436,106 +483,159 @@ fn failed(filter: &str, event: &str, needs: &str) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-/// The aggregator's own jq filter, read from ci.yaml, over a result matrix: on a push or a dispatch
-/// only conventional-commits may be skipped; on a pull request nothing may; any needed job that
-/// failed, was cancelled or was skipped otherwise fails the check.
-#[test]
-fn the_aggregator_decides_as_documented() {
-    let workflow = read_yaml(CI_WORKFLOW);
-    let filter = aggregator_filter(&workflow);
-    let needed: Vec<String> = workflow["jobs"]["ci-result"]["needs"]
+/// The jobs ci-result needs, read from `workflow`.
+fn needed_jobs(workflow: &Value) -> Vec<String> {
+    workflow["jobs"]["ci-result"]["needs"]
         .as_array()
         .unwrap_or_else(|| panic!("ci-result needs nothing"))
         .iter()
         .filter_map(|job| job.as_str().map(str::to_owned))
-        .collect();
-    assert!(needed.len() > 2, "{needed:?}");
+        .collect()
+}
+
+/// The aggregator's own jq filter, read from ci.yaml, over a result matrix: conventional-commits
+/// may be skipped on a push or a dispatch only; audit may be skipped on a pull request or a push
+/// only, and only when the changes job wrote exactly `deps=false` (not empty, not `FALSE`); any
+/// other needed job that failed, was cancelled or was skipped fails the check, changes included.
+#[test]
+fn the_aggregator_decides_as_documented() {
+    let workflow = read_yaml(CI_WORKFLOW);
+    let filter = aggregator_filter(&workflow);
+    let needed = needed_jobs(&workflow);
+    for job in ["changes", "audit", "conventional-commits"] {
+        assert!(needed.iter().any(|need| need == job), "{needed:?}");
+    }
     let commits_skipped = [("conventional-commits", "skipped")];
     for event in ["push", "workflow_dispatch"] {
         assert_eq!(
-            failed(&filter, event, &needs(&needed, &commits_skipped)),
+            failed(&filter, event, "true", &needs(&needed, &commits_skipped)),
             ""
         );
     }
-    assert_eq!(failed(&filter, "pull_request", &needs(&needed, &[])), "");
     assert_eq!(
-        failed(&filter, "pull_request", &needs(&needed, &commits_skipped)),
+        failed(&filter, "pull_request", "true", &needs(&needed, &[])),
+        ""
+    );
+    assert_eq!(
+        failed(
+            &filter,
+            "pull_request",
+            "true",
+            &needs(&needed, &commits_skipped)
+        ),
         "conventional-commits: skipped"
     );
+    for (event, deps, passes) in [
+        ("pull_request", "false", true),
+        ("push", "false", true),
+        ("pull_request", "true", false),
+        ("pull_request", "", false),
+        ("pull_request", "FALSE", false),
+        ("push", "", false),
+        ("push", "False", false),
+        ("workflow_dispatch", "false", false),
+        ("schedule", "false", false),
+    ] {
+        let mut overrides = vec![("audit", "skipped")];
+        if event != "pull_request" {
+            overrides.push(("conventional-commits", "skipped"));
+        }
+        let want = if passes { "" } else { "audit: skipped" };
+        assert_eq!(
+            failed(&filter, event, deps, &needs(&needed, &overrides)),
+            want,
+            "{event}, deps={deps:?}"
+        );
+    }
     for job in needed.iter().filter(|job| *job != "conventional-commits") {
         for result in ["failure", "cancelled", "skipped"] {
             for event in ["push", "pull_request"] {
-                let overrides = [("conventional-commits", "skipped"), (job.as_str(), result)];
-                let overrides = if event == "push" {
-                    &overrides[..]
-                } else {
-                    &overrides[1..]
-                };
-                assert_eq!(
-                    failed(&filter, event, &needs(&needed, overrides)),
-                    format!("{job}: {result}"),
-                    "{event}, {job} {result}"
-                );
+                for deps in ["true", "false"] {
+                    if job == "audit" && result == "skipped" && deps == "false" {
+                        continue;
+                    }
+                    let overrides = [("conventional-commits", "skipped"), (job.as_str(), result)];
+                    let overrides = if event == "push" {
+                        &overrides[..]
+                    } else {
+                        &overrides[1..]
+                    };
+                    assert_eq!(
+                        failed(&filter, event, deps, &needs(&needed, overrides)),
+                        format!("{job}: {result}"),
+                        "{event}, deps={deps}, {job} {result}"
+                    );
+                }
             }
         }
     }
 }
 
-/// Whether the aggregator's whole `run` script, run by bash with `NEEDS` and `EVENT` as ci.yaml
-/// passes them, exits 0.
+/// Whether the aggregator's whole `run` script, run by bash with `NEEDS`, `EVENT` and `DEPS` as
+/// ci.yaml passes them, exits 0.
 #[expect(
     clippy::disallowed_methods,
     reason = "the meta-test runs the aggregator's own run script"
 )]
-fn aggregator_passes(script: &str, event: &str, needs: &str) -> bool {
+fn aggregator_passes(script: &str, event: &str, deps: &str, needs: &str) -> bool {
     let output = std::process::Command::new("bash")
         .args(["-c", script])
         .env("NEEDS", needs)
         .env("EVENT", event)
+        .env("DEPS", deps)
         .output()
         .unwrap_or_else(|error| panic!("cannot run bash: {error}"));
     output.status.success()
 }
 
 /// What is wrong with the aggregator's exit status, over the real script of `workflow`: it must
-/// pass when every needed job succeeded (and on a push with conventional-commits skipped), and
-/// fail on a pull request with conventional-commits skipped and on any other needed job that
-/// failed. Printing the failure is not enough: the required check reads only the exit status.
+/// pass when every needed job succeeded (and on a push with conventional-commits skipped, and with
+/// audit skipped on `deps=false` from a pull request or a push), and fail on a pull request with
+/// conventional-commits skipped, on audit skipped on a dispatch or without an exact `deps=false`,
+/// and on any other needed job that failed. Printing the failure is not enough: the required check
+/// reads only the exit status.
 fn aggregator_exit_problems(workflow: &Value) -> Vec<String> {
     let script = aggregator_script(workflow);
-    let needed: Vec<String> = workflow["jobs"]["ci-result"]["needs"]
-        .as_array()
-        .unwrap_or_else(|| panic!("ci-result needs nothing"))
-        .iter()
-        .filter_map(|job| job.as_str().map(str::to_owned))
-        .collect();
+    let needed = needed_jobs(workflow);
+    let commits = ("conventional-commits", "skipped");
+    let audit = ("audit", "skipped");
     let mut cases = vec![
-        ("pull_request", needs(&needed, &[]), true),
+        ("pull_request", "true", needs(&needed, &[]), true),
+        ("push", "true", needs(&needed, &[commits]), true),
+        ("pull_request", "true", needs(&needed, &[commits]), false),
+        ("pull_request", "false", needs(&needed, &[audit]), true),
+        ("push", "false", needs(&needed, &[commits, audit]), true),
+        ("pull_request", "FALSE", needs(&needed, &[audit]), false),
+        ("push", "", needs(&needed, &[commits, audit]), false),
         (
-            "push",
-            needs(&needed, &[("conventional-commits", "skipped")]),
-            true,
-        ),
-        (
-            "pull_request",
-            needs(&needed, &[("conventional-commits", "skipped")]),
+            "workflow_dispatch",
+            "false",
+            needs(&needed, &[commits, audit]),
             false,
         ),
     ];
     for job in needed.iter().filter(|job| *job != "conventional-commits") {
-        cases.push(("push", needs(&needed, &[(job.as_str(), "failure")]), false));
+        cases.push((
+            "push",
+            "true",
+            needs(&needed, &[(job.as_str(), "failure")]),
+            false,
+        ));
         cases.push((
             "pull_request",
+            "false",
             needs(&needed, &[(job.as_str(), "failure")]),
             false,
         ));
     }
     cases
         .into_iter()
-        .filter(|(event, needs, want)| aggregator_passes(&script, event, needs) != *want)
-        .map(|(event, needs, want)| {
+        .filter(|(event, deps, needs, want)| {
+            aggregator_passes(&script, event, deps, needs) != *want
+        })
+        .map(|(event, deps, needs, want)| {
             let verdict = if want { "fails" } else { "passes" };
-            format!("the aggregator {verdict} on {event} with {needs}")
+            format!("the aggregator {verdict} on {event} (deps={deps:?}) with {needs}")
         })
         .collect()
 }
@@ -1065,4 +1165,683 @@ fn the_aggregator_filter_is_found_after_another_run_step() {
         .unwrap_or_else(|| panic!("ci-result has no steps"))
         .insert(0, diagnostic);
     assert_eq!(aggregator_filter(&workflow), want);
+}
+
+/// The script `changes` runs, as ci.yaml calls it.
+const CHANGES_RUN: &str =
+    r#"scripts/ci-changes.sh "${GITHUB_EVENT_NAME}" "${GITHUB_OUTPUT}" "${BEFORE}""#;
+/// The before commit `changes` passes: a push's, empty on any other event.
+const CHANGES_BEFORE: &str = "${{ github.event_name == 'push' && github.event.before || '' }}";
+/// A line an earlier step left in the output file, which the script must keep.
+const EARLIER_OUTPUT: &str = "earlier=line\n";
+/// Where the scratch repositories take the output file: inside `.git`, so it is never a change.
+const OUTPUT_FILE: &str = ".git/ci-changes-output";
+
+/// One change of a scratch pull request.
+#[derive(Clone, Copy)]
+enum Change<'path> {
+    /// A file written (added or modified).
+    Write(&'path str),
+    /// A file moved, `git mv`.
+    Move(&'path str, &'path str),
+}
+
+/// What `ci-changes.sh` decided: whether it exited 0, what it printed, and what it appended to the
+/// output file after the earlier step's line (checked kept).
+struct Decision {
+    ok: bool,
+    printed: String,
+    written: String,
+}
+
+impl Decision {
+    /// The decision as `code/deps`, or the whole output when it is not exactly the two lines.
+    fn values(&self) -> String {
+        let lines: Vec<&str> = self.written.lines().collect();
+        match lines.as_slice() {
+            [code, deps] => match (code.strip_prefix("code="), deps.strip_prefix("deps=")) {
+                (Some(code), Some(deps)) => format!("{code}/{deps}"),
+                _ => self.written.clone(),
+            },
+            _ => self.written.clone(),
+        }
+    }
+
+    fn warned(&self) -> bool {
+        self.printed.contains("::warning::")
+    }
+}
+
+/// Commits every file under `repo` with `message`.
+fn commit(repo: &ScratchRepo, message: &str) {
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", message]);
+}
+
+/// A scratch repository whose base holds a few files of each kind.
+fn base_repo() -> ScratchRepo {
+    let repo = ScratchRepo::new();
+    for name in [
+        "README.md",
+        "src/x.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "docs/index.md",
+    ] {
+        repo.write(name, "base\n");
+    }
+    commit(&repo, "base");
+    repo
+}
+
+fn apply(repo: &ScratchRepo, changes: &[Change<'_>]) {
+    for change in changes {
+        match *change {
+            Change::Write(name) => repo.write(name, "changed\n"),
+            Change::Move(from, to) => {
+                if let Some((parent, _)) = to.rsplit_once('/') {
+                    repo.write(&format!("{parent}/.keep"), "");
+                }
+                repo.git(&["mv", from, to]);
+            }
+        }
+    }
+}
+
+/// A scratch repository checked out at the merge commit of a pull request that makes `changes`
+/// on the base, as a `pull_request` run checks it out.
+fn pull_request(changes: &[Change<'_>]) -> ScratchRepo {
+    let repo = base_repo();
+    repo.git(&["switch", "-q", "-c", "pr"]);
+    apply(&repo, changes);
+    commit(&repo, "pr");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("unrelated-on-main.txt", "main moved on\n");
+    commit(&repo, "main");
+    repo.git(&["merge", "-q", "--no-ff", "-m", "merge", "pr"]);
+    repo
+}
+
+/// Runs `ci-changes.sh` in `repo` for `event` and `before`, with an output file that already
+/// holds an earlier step's line.
+fn decide(repo: &ScratchRepo, event: &str, before: &str) -> Decision {
+    repo.write(OUTPUT_FILE, EARLIER_OUTPUT);
+    let output = repo.path().join(OUTPUT_FILE);
+    let output = output
+        .to_str()
+        .unwrap_or_else(|| panic!("{}", output.display()));
+    let script = meta::repo().path(CHANGES_SCRIPT);
+    let (ok, printed) = repo.run(Path::new(&script), &[event, output, before]);
+    let content = repo.read(OUTPUT_FILE);
+    let written = content
+        .strip_prefix(EARLIER_OUTPUT)
+        .unwrap_or_else(|| panic!("the earlier line was not kept: {content:?}"))
+        .to_owned();
+    Decision {
+        ok,
+        printed,
+        written,
+    }
+}
+
+/// The pull-request decisions, each on its own scratch merge commit: documentation alone is
+/// `false/false`; anything else runs the build; a dependency input at any depth, documentation
+/// directories included, runs the build and the audit; a move counts both ends; a path is never
+/// split on a space or a newline.
+#[test]
+fn ci_changes_decides_pull_requests_as_documented() {
+    use Change::{Move, Write};
+    let cases: &[(&str, &[Change<'_>], &str)] = &[
+        (
+            "docs only",
+            &[Write("docs/a.md"), Write("README.md")],
+            "false/false",
+        ),
+        (
+            "every documentation kind",
+            &[
+                Write(".agents/skills/x/SKILL.md"),
+                Write(".serena/project.yml"),
+                Write("LICENSE"),
+                Write(".coderabbit.yaml"),
+                Write(".github/PULL_REQUEST_TEMPLATE.md"),
+            ],
+            "false/false",
+        ),
+        (
+            "docs and one .rs",
+            &[Write("docs/a.md"), Write("src/x.rs")],
+            "true/false",
+        ),
+        (
+            "a source moved into docs",
+            &[Move("src/x.rs", "docs/x.rs")],
+            "true/false",
+        ),
+        (
+            "a space in a docs path",
+            &[Write("docs/x y.rs")],
+            "false/false",
+        ),
+        (
+            "a newline in a docs path",
+            &[Write("docs/x\nsrc.rs")],
+            "false/false",
+        ),
+        (
+            "an unknown path",
+            &[Write("something/else.txt")],
+            "true/false",
+        ),
+        ("Cargo.lock only", &[Write("Cargo.lock")], "true/true"),
+        (
+            "a member manifest",
+            &[Write("meta/Cargo.toml")],
+            "true/true",
+        ),
+        (
+            "a member lock file",
+            &[Write("meta/Cargo.lock")],
+            "true/true",
+        ),
+        (
+            "a manifest under docs",
+            &[Write("docs/example/Cargo.toml")],
+            "true/true",
+        ),
+        ("deny.toml", &[Write("deny.toml")], "true/true"),
+        (
+            "the toolchain",
+            &[Write("rust-toolchain.toml")],
+            "true/true",
+        ),
+        ("the Makefile", &[Write("Makefile")], "true/true"),
+        ("a make snippet", &[Write(".mk/audit-deps.mk")], "true/true"),
+        (
+            "the make bootstrap",
+            &[Write("scripts/bootstrap-mk-common.sh")],
+            "true/true",
+        ),
+        (
+            "cargo's configuration",
+            &[Write(".cargo/config.toml")],
+            "true/true",
+        ),
+        (
+            "the CI workflow",
+            &[Write(".github/workflows/ci.yaml")],
+            "true/true",
+        ),
+        ("this decision", &[Write(CHANGES_SCRIPT)], "true/true"),
+    ];
+    for &(name, changes, want) in cases {
+        let decision = decide(&pull_request(changes), "pull_request", "");
+        assert!(decision.ok, "{name}: {}", decision.printed);
+        assert!(!decision.warned(), "{name}: {}", decision.printed);
+        assert_eq!(decision.values(), want, "{name}: {}", decision.printed);
+    }
+}
+
+/// The `files` pattern of the `cargo-deny` hook, read from the pre-commit configuration.
+fn cargo_deny_files() -> String {
+    let (_, hook) = hooks(PRE_COMMIT_CONFIG, &read_yaml(PRE_COMMIT_CONFIG))
+        .into_iter()
+        .find(|(id, _)| id == "cargo-deny")
+        .unwrap_or_else(|| panic!("no cargo-deny hook"));
+    hook["files"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the cargo-deny hook has no files pattern"))
+        .to_owned()
+}
+
+/// Whether `pattern` (an extended regular expression, as pre-commit's `files`) matches `path`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the meta-test matches the hook's own pattern with grep -E"
+)]
+fn matches(pattern: &str, path: &str) -> bool {
+    let status = std::process::Command::new("bash")
+        .args([
+            "-c",
+            r#"printf '%s\n' "$2" | grep -Eq -- "$1""#,
+            "matches",
+            pattern,
+            path,
+        ])
+        .status()
+        .unwrap_or_else(|error| panic!("cannot run grep: {error}"));
+    status.success()
+}
+
+/// Every path the `cargo-deny` hook runs on is a dependency input: the audit, which runs the hook in
+/// CI, can never be skipped for a change the hook would have checked.
+#[test]
+fn every_cargo_deny_hook_path_is_a_dependency_input() {
+    let pattern = cargo_deny_files();
+    let samples = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "meta/Cargo.toml",
+        "meta/Cargo.lock",
+        "a/b/Cargo.toml",
+        "docs/example/Cargo.lock",
+        "deny.toml",
+        "README.md",
+        "src/x.rs",
+    ];
+    let matched: Vec<&str> = samples
+        .into_iter()
+        .filter(|path| matches(&pattern, path))
+        .collect();
+    assert!(matched.len() >= 7, "{pattern}: {matched:?}");
+    for path in matched {
+        let decision = decide(&pull_request(&[Change::Write(path)]), "pull_request", "");
+        assert_eq!(
+            decision.values(),
+            "true/true",
+            "{path}: {}",
+            decision.printed
+        );
+    }
+}
+
+/// The fallbacks: when the base cannot be established, the script writes exactly `true/true`,
+/// warns on stdout and never in the output file, and exits 0; a dispatch runs everything without
+/// a warning.
+#[test]
+fn ci_changes_fails_closed() {
+    let not_a_merge = base_repo();
+    not_a_merge.write("docs/a.md", "changed\n");
+    commit(&not_a_merge, "docs");
+
+    let origin = pull_request(&[Change::Write("docs/a.md")]);
+    let shallow = ScratchRepo::new();
+    let url = format!("file://{}", origin.path().display());
+    shallow.git(&["remote", "add", "origin", &url]);
+    shallow.git(&["fetch", "-q", "--depth=1", "origin", "main"]);
+    shallow.git(&["checkout", "-q", "FETCH_HEAD"]);
+
+    let unknown = "0123456789abcdef0123456789abcdef01234567";
+    let zeros = "0000000000000000000000000000000000000000";
+    let cases: [(&str, &ScratchRepo, &str, &str); 5] = [
+        (
+            "a pull request without a merge commit",
+            &not_a_merge,
+            "pull_request",
+            "",
+        ),
+        (
+            "a pull request without HEAD^1",
+            &shallow,
+            "pull_request",
+            "",
+        ),
+        ("a push with no before", &not_a_merge, "push", ""),
+        ("a push from a new branch", &not_a_merge, "push", zeros),
+        (
+            "a push whose before cannot be fetched",
+            &not_a_merge,
+            "push",
+            unknown,
+        ),
+    ];
+    for (name, repo, event, before) in cases {
+        let decision = decide(repo, event, before);
+        assert!(decision.ok, "{name}: {}", decision.printed);
+        assert!(decision.warned(), "{name}: {}", decision.printed);
+        assert_eq!(
+            decision.values(),
+            "true/true",
+            "{name}: {}",
+            decision.printed
+        );
+        assert!(
+            !decision.written.contains("::"),
+            "{name}: {}",
+            decision.written
+        );
+    }
+
+    let dispatch = decide(&not_a_merge, "workflow_dispatch", "");
+    assert!(dispatch.ok && !dispatch.warned(), "{}", dispatch.printed);
+    assert_eq!(dispatch.values(), "true/true");
+}
+
+/// A push, as CI checks it out: a depth-2 clone (over `file://`, which honours `--depth` where a
+/// plain path does not) whose before commit is outside its history. The script fetches it and
+/// classifies the pushed range, without falling back: a dependency change audits, a source change
+/// does not, and the build always runs.
+#[test]
+fn ci_changes_fetches_a_push_before_commit() {
+    for (name, changed, want) in [
+        ("a lock file pushed", "Cargo.lock", "true/true"),
+        ("a source pushed", "src/x.rs", "true/false"),
+    ] {
+        let origin = base_repo();
+        origin.git(&["config", "uploadpack.allowReachableSHA1InWant", "true"]);
+        let before = origin_head(&origin);
+        origin.write(changed, "changed\n");
+        commit(&origin, "the change");
+        origin.write("src/later.rs", "later\n");
+        commit(&origin, "later");
+        origin.write("src/latest.rs", "latest\n");
+        commit(&origin, "latest");
+
+        let clone = ScratchRepo::new();
+        let url = format!("file://{}", origin.path().display());
+        clone.git(&["remote", "add", "origin", &url]);
+        clone.git(&["fetch", "-q", "--no-tags", "--depth=2", "origin", "main"]);
+        clone.git(&["checkout", "-q", "FETCH_HEAD"]);
+        let commit_of = format!("{before}^{{commit}}");
+        let (present, _) = clone.run(Path::new("git"), &["cat-file", "-e", &commit_of]);
+        assert!(
+            !present,
+            "{name}: the before commit is already in the clone"
+        );
+
+        let decision = decide(&clone, "push", &before);
+        assert!(decision.ok, "{name}: {}", decision.printed);
+        assert!(!decision.warned(), "{name}: {}", decision.printed);
+        assert_eq!(decision.values(), want, "{name}: {}", decision.printed);
+    }
+}
+
+/// The commit `repo`'s HEAD names.
+fn origin_head(repo: &ScratchRepo) -> String {
+    let (ok, printed) = repo.run(Path::new("git"), &["rev-parse", "HEAD"]);
+    assert!(ok, "{printed}");
+    printed.trim().to_owned()
+}
+
+/// What is wrong with how `workflow` wires the changes decision: `changes` checks out the merge
+/// commit with its parents and runs the script with a push's before commit, and declares both
+/// outputs from its step; `audit` needs it and carries exactly [`DEPS_CONDITION`]; `ci-result`
+/// reads `deps` from it; `rust` checks the dependencies offline only.
+fn changes_wiring_problems(workflow: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    let jobs = &workflow["jobs"];
+    let changes = &jobs["changes"];
+    for output in ["code", "deps"] {
+        let want = format!("${{{{ steps.changes.outputs.{output} }}}}");
+        if changes["outputs"][output].as_str() != Some(want.as_str()) {
+            problems.push(format!("changes does not output {output} as {want}"));
+        }
+    }
+    let steps = changes["steps"].as_array().cloned().unwrap_or_default();
+    let checkout = steps.iter().find(|step| {
+        step["uses"]
+            .as_str()
+            .is_some_and(|uses| uses.starts_with("actions/checkout@"))
+    });
+    let depth = checkout.map(|step| yaml::scalar_text(&step["with"]["fetch-depth"]));
+    if depth.as_deref() != Some("2") {
+        problems.push(format!(
+            "changes checks out with fetch-depth {depth:?}, want 2"
+        ));
+    }
+    let decide = steps
+        .iter()
+        .find(|step| step["id"].as_str() == Some("changes"));
+    match decide {
+        None => problems.push("changes has no step with id changes".to_owned()),
+        Some(step) => {
+            if step["run"].as_str().map(str::trim) != Some(CHANGES_RUN) {
+                problems.push(format!("the changes step does not run {CHANGES_RUN}"));
+            }
+            if step["env"]["BEFORE"].as_str() != Some(CHANGES_BEFORE) {
+                problems.push(format!("the changes step's BEFORE is not {CHANGES_BEFORE}"));
+            }
+            if step.get("if").is_some() {
+                problems.push("the changes step has a condition".to_owned());
+            }
+        }
+    }
+    let parsed = yaml::jobs(workflow);
+    let audit_needs = parsed
+        .get("audit")
+        .map(|job| job.needs.clone())
+        .unwrap_or_default();
+    if !audit_needs.iter().any(|need| need == "changes") {
+        problems.push("audit does not need changes".to_owned());
+    }
+    if jobs["audit"]["if"].as_str() != Some(DEPS_CONDITION) {
+        problems.push(format!("audit's condition is not {DEPS_CONDITION}"));
+    }
+    let deps = "${{ needs.changes.outputs.deps }}";
+    let reads_deps = jobs["ci-result"]["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|step| step["env"]["DEPS"].as_str() == Some(deps) && step["run"].is_string());
+    if !reads_deps {
+        problems.push(format!("ci-result does not read DEPS from {deps}"));
+    }
+    let runs = |command: &str| {
+        jobs["rust"]["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|step| step["run"].as_str().map(str::trim) == Some(command))
+    };
+    if !runs("make rust-deny-offline") {
+        problems.push("the rust job does not run make rust-deny-offline".to_owned());
+    }
+    if runs("make rust-deny") {
+        problems.push("the rust job runs make rust-deny, advisories included".to_owned());
+    }
+    problems
+}
+
+/// The real ci.yaml wires the changes decision as documented.
+#[test]
+fn the_changes_decision_is_wired_as_documented() {
+    let problems = changes_wiring_problems(&read_yaml(CI_WORKFLOW));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// The negative controls, on copies of the real ci.yaml: audit no longer needing changes, a
+/// shallower checkout, and the rust job back on the online check are each refused.
+#[test]
+fn a_miswired_changes_decision_is_refused() {
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    workflow["jobs"]["audit"]["needs"] = Value::Array(Vec::new());
+    assert_eq!(
+        changes_wiring_problems(&workflow),
+        ["audit does not need changes"]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let checkout = workflow["jobs"]["changes"]["steps"]
+        .as_array_mut()
+        .and_then(|steps| steps.first_mut())
+        .unwrap_or_else(|| panic!("changes has no steps"));
+    checkout["with"]["fetch-depth"] = Value::from(1);
+    assert_eq!(
+        changes_wiring_problems(&workflow),
+        ["changes checks out with fetch-depth Some(\"1\"), want 2"]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let step = workflow["jobs"]["rust"]["steps"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("the rust job has no steps"))
+        .iter_mut()
+        .find(|step| step["run"].as_str() == Some("make rust-deny-offline"))
+        .unwrap_or_else(|| panic!("the rust job has no make rust-deny-offline step"));
+    step["run"] = Value::String("make rust-deny".to_owned());
+    assert_eq!(
+        changes_wiring_problems(&workflow),
+        [
+            "the rust job does not run make rust-deny-offline",
+            "the rust job runs make rust-deny, advisories included",
+        ]
+    );
+}
+/// Whether the `key=` at byte `at` of `script` sits where a shell statement starts, so it assigns
+/// a shell variable (`code=0`, `local deps=...`) rather than being text a command writes out.
+fn shell_assignment(script: &str, at: usize) -> bool {
+    let line_start = script[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let before = script[line_start..at].trim_end();
+    let separators = [";", "&&", "||", "{", "("];
+    let keywords = [
+        "then", "do", "else", "export", "local", "readonly", "declare",
+    ];
+    before.is_empty()
+        || separators
+            .iter()
+            .any(|separator| before.ends_with(separator))
+        || keywords
+            .iter()
+            .any(|keyword| before == *keyword || before.ends_with(&format!(" {keyword}")))
+}
+
+/// Whether `script` writes `key` out: a `key=` not preceded by a name character that is not a shell
+/// variable assignment. In a script with a here-document every `key=` counts, since a line of one
+/// written to an output looks like an assignment.
+fn writes(script: &str, key: &str) -> bool {
+    let here_document = script.contains("<<");
+    let pattern = format!("{key}=");
+    script.match_indices(&pattern).any(|(at, _)| {
+        let named = script[..at].chars().next_back().is_none_or(|before| {
+            !(before.is_ascii_alphanumeric() || before == '_' || before == '-')
+        });
+        named && (here_document || !shell_assignment(script, at))
+    })
+}
+
+/// Every step of `workflow` (named `file`) whose whole `run` script mentions `GITHUB_OUTPUT` and
+/// writes `code` or `deps` out: only the changes job's script may write the decision, so no other
+/// step can hand ci-result or a job condition another one, however its lines are split. A shell
+/// variable of the same name that never reaches an output is not a decision.
+fn decision_writer_problems(file: &str, workflow: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(jobs) = workflow["jobs"].as_object() else {
+        return problems;
+    };
+    for (job, definition) in jobs {
+        for (index, step) in definition["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let Some(script) = step["run"].as_str() else {
+                continue;
+            };
+            if script.contains("GITHUB_OUTPUT")
+                && (writes(script, "code") || writes(script, "deps"))
+            {
+                problems.push(format!(
+                    "{file}: step {index} of {job} writes code or deps to GITHUB_OUTPUT"
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// The workflow files directly in `dir`, sorted: GitHub runs both `.yaml` and `.yml`.
+fn workflow_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+    let mut files: Vec<std::path::PathBuf> = entries
+        .map(|entry| entry.unwrap_or_else(|error| panic!("{error}")).path())
+        .filter(|path| {
+            matches!(
+                path.extension().and_then(|extension| extension.to_str()),
+                Some("yaml" | "yml")
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The workflows, each with its file name.
+fn workflows() -> Vec<(String, Value)> {
+    let dir = meta::repo().path(".github/workflows");
+    workflow_files(&dir)
+        .into_iter()
+        .map(|path| {
+            let name = path.to_string_lossy().into_owned();
+            let content =
+                std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let workflow = parse(&name, &content);
+            (name, workflow)
+        })
+        .collect()
+}
+
+/// Both workflow extensions are read, and nothing else.
+#[test]
+fn workflow_discovery_reads_yaml_and_yml() {
+    let scratch = ScratchRepo::new();
+    for name in [
+        ".github/workflows/a.yml",
+        ".github/workflows/b.yaml",
+        ".github/workflows/c.txt",
+        ".github/workflows/README.md",
+    ] {
+        scratch.write(name, "on: push\n");
+    }
+    let found: Vec<String> = workflow_files(&scratch.path().join(".github/workflows"))
+        .iter()
+        .filter_map(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .collect();
+    assert_eq!(found, ["a.yml", "b.yaml"]);
+}
+
+/// Only the changes job's script writes `code` or `deps` to a step output, in every workflow.
+#[test]
+fn only_the_changes_script_writes_the_decision() {
+    let workflows = workflows();
+    assert!(workflows.len() >= 4, "read {} workflows", workflows.len());
+    let problems: Vec<String> = workflows
+        .iter()
+        .flat_map(|(file, workflow)| decision_writer_problems(file, workflow))
+        .collect();
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// The negative control, on a copy of the real ci.yaml: a step that writes `deps=false` with the
+/// assignment and the redirect on separate lines, and one that writes `code=false` through a
+/// here-document, are refused, once each; a name that merely ends in `code` (`exit_code=`) and a
+/// shell variable `code` that never reaches the output are not decisions.
+#[test]
+fn another_step_writing_the_decision_is_refused() {
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    assert!(decision_writer_problems(CI_WORKFLOW, &workflow).is_empty());
+    let steps = workflow["jobs"]["rust"]["steps"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("the rust job has no steps"));
+    let grouped = steps.len();
+    steps.push(parse(
+        "step.yaml",
+        "run: |\n  {\n    echo \"deps=false\"\n  } >> \"$GITHUB_OUTPUT\"\n",
+    ));
+    steps.push(parse(
+        "step.yaml",
+        "run: |\n  echo \"exit_code=0\" >> \"$GITHUB_OUTPUT\"\n",
+    ));
+    steps.push(parse(
+        "step.yaml",
+        "run: |\n  code=0\n  local deps=1\n  echo \"available=true\" >> \"$GITHUB_OUTPUT\"\n",
+    ));
+    let here_document = steps.len();
+    steps.push(parse(
+        "step.yaml",
+        "run: |\n  cat >> \"$GITHUB_OUTPUT\" <<EOF\n  code=false\n  EOF\n",
+    ));
+    assert_eq!(
+        decision_writer_problems(CI_WORKFLOW, &workflow),
+        [
+            format!("{CI_WORKFLOW}: step {grouped} of rust writes code or deps to GITHUB_OUTPUT"),
+            format!(
+                "{CI_WORKFLOW}: step {here_document} of rust writes code or deps to GITHUB_OUTPUT"
+            ),
+        ]
+    );
 }

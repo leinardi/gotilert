@@ -24,6 +24,7 @@
 make verify             # build, rustfmt, clippy, every test (meta-tests included) and rustdoc
 make rust-run           # run the gateway with examples/gotilert.yaml
 make audit-deps         # cargo-deny against the RustSec advisories (network required)
+make rust-deny-offline  # cargo-deny's licences, bans and sources, offline (after cargo fetch --locked)
 make rust-zigbuild-install                          # once: the pinned zig and cargo-zigbuild
 export PATH="$PWD/target/zigbuild-tools/bin:$PATH"  # where rust-release-dist looks for them
 make rust-release-dist  # the static release binaries into dist/
@@ -41,9 +42,11 @@ make check         # the full pre-commit suite on every file (clippy, droast, ma
 make check-stage   # the same, on the staged files only
 ```
 
-CI runs the same hooks on every file (`pre-commit-all`), the tests, cargo-deny and the image tests
-on every pull request and every push to `main` (`.github/workflows/ci.yaml`); `ci-result` is the one
-check that stands for all of them.
+CI runs the same hooks on every file (`pre-commit-all`), the tests, cargo-deny's licences, bans and
+sources and the image tests on every pull request and every push to `main`
+(`.github/workflows/ci.yaml`); the RustSec advisories run when a change touches the dependencies
+(`Cargo.toml`, `Cargo.lock`, `deny.toml`, the toolchain or the make files) and on a manual
+dispatch. `ci-result` is the one check that stands for all of them.
 
 ## Branches and pull requests
 
