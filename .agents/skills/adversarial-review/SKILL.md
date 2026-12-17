@@ -265,22 +265,20 @@ request-controlled value is a cardinality finding.
   Git tag push is a finding.
 - `ci.yaml`'s `ci-result` aggregator is the one required check: it needs `changes`,
   `pre-commit-all`, `conventional-commits`, `rust`, `audit`, `static-binaries` and `image`
-  (`meta/tests/ci_gates.rs`). A new gate joins its `needs`; a gate job left out of it is never
-  required, a finding.
+  (`meta/tests/ci_gates.rs`). A new gate joins its `needs` and the `jobs` it passes the action; a
+  gate job left out of them is never required, a finding.
 - **Only `changes` decides a skip, and it fails closed.** Beside the event-based skips
   (`conventional-commits` and the reviewdog jobs run on pull requests only, which `ci-result`
-  accepts off pull requests or does not need), a job may be skipped only on an explicit lowercase
-  `false` from `scripts/ci-changes.sh`: from the merge commit on a pull request, from `before` to
-  `HEAD` on a push; an unknown base, a failed diff or an empty list writes `true` for both, and a
-  failed `changes` job runs `audit` (`!cancelled()`). `rust` and `static-binaries` skip only on a
-  pull request with exactly `code=false`, and `image` only with `static-binaries` (it needs it, and
-  a condition on `needs.changes` in a job that does not need `changes` never reads it). `audit`
-  runs on every manual dispatch, and `ci-result` accepts its skip only on a pull request or a push
-  with exactly `deps=false`, and the build skips only on a pull request with exactly `code=false`
-  (jq, case-sensitive: GitHub's `!=` is not, so `FALSE` can skip a job but never pass the gate). A
-  skip decided anywhere else, a `ci-changes.sh` dependency list that stops covering the
-  `cargo-deny` hook's `files`, or a path added to its documentation list that the build, the tests
-  or the image read, is a finding.
+  accepts off pull requests or does not need), a job may be skipped only by gh-composite-actions'
+  `ci-changes`, from the merge commit the run checked out and the base's `.github/ci-changes.rules`.
+  A path no rule matches, a diff it cannot establish, or a missing or malformed decision runs
+  everything, and so does a failed `changes` job (`!cancelled()`); its `ci-result` accepts a skip
+  only on an explicit, lowercase `false`. `rust`, `static-binaries` and `image` skip only on a pull
+  request with `code=false` (`image` also waits for `static-binaries` to succeed, and a failed build
+  fails the check). A push or a dispatch skips nothing but the advisory `audit`, which the release's
+  own `audit` job runs. A skip decided anywhere else, a condition that skips on a missing decision,
+  rules that stop covering the `cargo-deny` hook's `files`, or a path under a `none` rule that the
+  build, the tests or the image read, is a finding.
 - Trivy exceptions live only in `.trivyignore.yaml`, each scoped to paths or purls with a
   `statement` saying why and an `expired_at` date. Trivy itself is never pinned (`toolchain.rs`).
 - Every workflow starts at `permissions: contents: read`; a job asks for more only with a comment
@@ -301,14 +299,14 @@ request-controlled value is a cardinality finding.
 
 `meta/tests/` guards claims the code cannot check for itself: the toolchain pins and whole-tree
 hooks (`toolchain.rs`), the Dockerfile's frontend, stages, posture and context (`dockerfiles.rs`),
-no vacuous gate flag (`vacuous_flags.rs`), the `ci-result` needs (`ci_gates.rs`), the licence
-headers (`license_headers.rs`, driving `scripts/check-license-headers.sh`), the workspace lints and
-the rust-common pins and boundary. Run the vacuity pass on every one the diff touches, or whose
-input it changes: break the guarded thing once (move a pin, drop the `USER`, strip a header, add
-`|| true` to a recipe, drop a job from `ci-result`) and see whether the test still fails. A check
-that passes because its file list is empty, its pattern matches nothing or its rule never ran is a
-false pass: a finding. Every rule needs a negative control on an altered copy of the real file; a
-change that drops one, widens an allowlist or narrows a walk is a finding unless it says why.
+no vacuous gate flag (`vacuous_flags.rs`), the CI skips and the release's gate (`ci_gates.rs`), the
+licence headers (`license_headers.rs`, driving `scripts/check-license-headers.sh`), the workspace
+lints and the rust-common pins and boundary. Run the vacuity pass on every one the diff touches, or
+whose input it changes: break the guarded thing once (move a pin, drop the `USER`, strip a header,
+add `|| true` to a recipe, drop a job from `ci-result`) and see whether the test still fails. A
+check that passes because its file list is empty, its pattern matches nothing or its rule never ran
+is a false pass: a finding. Every rule needs a negative control on an altered copy of the real file;
+a change that drops one, widens an allowlist or narrows a walk is a finding unless it says why.
 
 ## Adversarial passes
 

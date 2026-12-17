@@ -15,8 +15,6 @@
   runs it.
 - [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (`cargo install --locked cargo-deny`): the
   `cargo-deny` hook and `make audit-deps` run it.
-- [jq](https://jqlang.org/) on PATH: `meta/tests/ci_gates.rs` runs the `ci-result` aggregator's
-  own jq filter, so `make verify` fails without it.
 
 ## Building and testing
 
@@ -44,11 +42,12 @@ make check-stage   # the same, on the staged files only
 
 CI runs the same hooks on every file (`pre-commit-all`), the tests, cargo-deny's licences, bans and
 sources and the image tests on every pull request and every push to `main`
-(`.github/workflows/ci.yaml`); the RustSec advisories run when a change touches the dependencies
-(`Cargo.toml`, `Cargo.lock`, `deny.toml`, the toolchain or the make files) and on a manual
-dispatch. A pull request that changes only documentation (`docs/`, Markdown files, `.agents/`)
-skips the build, test and image jobs; `pre-commit-all` still lints it. `ci-result` is the one
-check that stands for all of them.
+(`.github/workflows/ci.yaml`); the RustSec advisories run on a pull request that touches the
+dependencies (`Cargo.toml`, `Cargo.lock`, `deny.toml`, the toolchain or the make files), before
+every release and every week. A pull request that changes only documentation (`docs/`, Markdown
+files, `.agents/`) skips the build, test and image jobs; `pre-commit-all` still lints it.
+`.github/ci-changes.rules` says which paths need what. `ci-result` is the one check that stands for
+all of them.
 
 ## Branches and pull requests
 
