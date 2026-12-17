@@ -465,10 +465,11 @@ calling job adds `actions: write`, so the reusable workflow's prune job can dele
 pre-commit caches of its ref.
 
 **Caches.** The release's Rust build cache is its own (`prefix-key: release`), restored and saved
-only by this workflow, which runs on `main` only; CI's (`shared-key: ci`) is saved only on `main`,
-so no pull request can seed a cache the release reads. A cache only speeds the build: the binaries
-come from `Cargo.lock` and the remapped, pinned toolchain either way, and a recovery checks them by
-sha256 against what was published. No image build uses a layer cache. The pre-commit cache is
+only by this workflow, which runs on `main` only; CI's (`shared-key: ci` for the rust job,
+`ci-static` for the static release binaries) are saved only on `main`, so no pull request can seed
+a cache the release reads. A cache only speeds the build: the binaries come from `Cargo.lock` and
+the remapped, pinned toolchain either way, and a recovery checks them by sha256 against what was
+published. No image build uses a layer cache. The pre-commit cache is
 written only by the warm-up workflow, on `main`.
 
 ## One-time setup
