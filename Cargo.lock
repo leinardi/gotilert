@@ -212,8 +212,8 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "clock"
-version = "4.0.0"
-source = "git+https://github.com/leinardi/rust-common?tag=v4.0.0#41a21ea4fb9402b730ce3d8e9c989bf97c21d9c5"
+version = "4.1.0"
+source = "git+https://github.com/leinardi/rust-common?tag=v4.1.0#c9ea10a26e43dacf9b4ae2f55c1b926645825bfc"
 dependencies = [
  "jiff",
  "tokio",
@@ -221,8 +221,8 @@ dependencies = [
 
 [[package]]
 name = "config-layer"
-version = "4.0.0"
-source = "git+https://github.com/leinardi/rust-common?tag=v4.0.0#41a21ea4fb9402b730ce3d8e9c989bf97c21d9c5"
+version = "4.1.0"
+source = "git+https://github.com/leinardi/rust-common?tag=v4.1.0#c9ea10a26e43dacf9b4ae2f55c1b926645825bfc"
 dependencies = [
  "granit-parser",
  "jiff",
@@ -463,9 +463,9 @@ dependencies = [
 
 [[package]]
 name = "granit-parser"
-version = "2.0.0"
+version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da55feca5d1625466bae068f9fd4b87892caeae70c3fe671ddb0f50d41aebf37"
+checksum = "9bd04d0d9c7079b416b458d2317aea4aa964c81938cb7c20f559758c4f422dc8"
 dependencies = [
  "arraydeque",
  "smallvec",
@@ -949,8 +949,8 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "repo-meta"
-version = "4.0.0"
-source = "git+https://github.com/leinardi/rust-common?tag=v4.0.0#41a21ea4fb9402b730ce3d8e9c989bf97c21d9c5"
+version = "4.1.0"
+source = "git+https://github.com/leinardi/rust-common?tag=v4.1.0#c9ea10a26e43dacf9b4ae2f55c1b926645825bfc"
 dependencies = [
  "regex",
  "serde-saphyr",
@@ -1154,8 +1154,8 @@ dependencies = [
 
 [[package]]
 name = "service-kit"
-version = "4.0.0"
-source = "git+https://github.com/leinardi/rust-common?tag=v4.0.0#41a21ea4fb9402b730ce3d8e9c989bf97c21d9c5"
+version = "4.1.0"
+source = "git+https://github.com/leinardi/rust-common?tag=v4.1.0#c9ea10a26e43dacf9b4ae2f55c1b926645825bfc"
 dependencies = [
  "bytes",
  "hyper",
@@ -1286,8 +1286,8 @@ dependencies = [
 
 [[package]]
 name = "testenv-core"
-version = "4.0.0"
-source = "git+https://github.com/leinardi/rust-common?tag=v4.0.0#41a21ea4fb9402b730ce3d8e9c989bf97c21d9c5"
+version = "4.1.0"
+source = "git+https://github.com/leinardi/rust-common?tag=v4.1.0#c9ea10a26e43dacf9b4ae2f55c1b926645825bfc"
 dependencies = [
  "jiff",
  "regex",
@@ -1500,8 +1500,8 @@ dependencies = [
 
 [[package]]
 name = "tracing-setup"
-version = "4.0.0"
-source = "git+https://github.com/leinardi/rust-common?tag=v4.0.0#41a21ea4fb9402b730ce3d8e9c989bf97c21d9c5"
+version = "4.1.0"
+source = "git+https://github.com/leinardi/rust-common?tag=v4.1.0#c9ea10a26e43dacf9b4ae2f55c1b926645825bfc"
 dependencies = [
  "serde_json",
  "tracing",
