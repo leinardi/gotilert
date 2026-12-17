@@ -2043,8 +2043,10 @@ fn the_build_skip_is_wired_as_documented() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
-/// The negative controls, on copies of the real ci.yaml: image given a condition on the changes
-/// decision it cannot read, and static-binaries no longer needing changes, are each refused.
+/// The negative controls, on copies of the real ci.yaml, one per rule of [`code_wiring_problems`]:
+/// image given a condition on the changes decision it cannot read, static-binaries no longer
+/// needing changes, rust under another condition, image needing another job, ci-result no longer
+/// needing changes, and ci-result reading `CODE` from another output are each refused.
 #[test]
 fn a_miswired_build_skip_is_refused() {
     let mut workflow = read_yaml(CI_WORKFLOW);
@@ -2072,5 +2074,51 @@ fn a_miswired_build_skip_is_refused() {
             "static-binaries does not need changes",
             "static-binaries reads needs.changes without needing changes",
         ]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    workflow["jobs"]["rust"]["if"] =
+        Value::String("github.event_name != 'pull_request'".to_owned());
+    assert_eq!(
+        code_wiring_problems(&workflow),
+        [format!("rust's condition is not {CODE_CONDITION}")]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    workflow["jobs"]["image"]["needs"] = Value::Array(vec![
+        Value::String("static-binaries".to_owned()),
+        Value::String("rust".to_owned()),
+    ]);
+    assert_eq!(
+        code_wiring_problems(&workflow),
+        ["image needs [\"static-binaries\", \"rust\"], want only static-binaries"]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let needs = workflow["jobs"]["ci-result"]["needs"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("ci-result needs nothing"));
+    let before = needs.len();
+    needs.retain(|need| need.as_str() != Some("changes"));
+    assert_eq!(needs.len() + 1, before, "ci-result does not need changes");
+    assert_eq!(
+        code_wiring_problems(&workflow),
+        [
+            "ci-result does not need changes",
+            "ci-result reads needs.changes without needing changes",
+        ]
+    );
+
+    let mut workflow = read_yaml(CI_WORKFLOW);
+    let step = workflow["jobs"]["ci-result"]["steps"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("ci-result has no steps"))
+        .iter_mut()
+        .find(|step| step["env"]["CODE"].is_string())
+        .unwrap_or_else(|| panic!("no ci-result step reads CODE"));
+    step["env"]["CODE"] = Value::String("${{ needs.changes.outputs.deps }}".to_owned());
+    assert_eq!(
+        code_wiring_problems(&workflow),
+        ["ci-result does not read CODE from ${{ needs.changes.outputs.code }}"]
     );
 }
