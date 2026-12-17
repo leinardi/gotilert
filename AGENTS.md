@@ -24,6 +24,7 @@ make rust-doc             # cargo doc, warnings as errors
 make rust-run             # run the gateway with ARGS (default: --config examples/gotilert.yaml)
 make rust-deny            # cargo-deny: advisories, licences, bans and sources (network required)
 make audit-deps           # cargo-deny advisories only (network required)
+make rust-deny-offline    # cargo-deny: licences, bans and sources, offline (after cargo fetch --locked)
 make check                # pre-commit on all files: the authoritative local gate, the same as CI's pre-commit-all
 make check-stage          # pre-commit on the staging area only
 make rust-release-dist    # the static musl release binaries and dist/checksums.txt (pinned zig and cargo-zigbuild)
@@ -95,7 +96,8 @@ Two workspace members, listed explicitly in the root `Cargo.toml`, both under th
   cargo-zigbuild, and `prebuilt`, which COPYs the release binary from the `dist` build context),
   its `Dockerfile.dockerignore` (the context is the repository root), the image test's
   `config.yaml` and a compose example.
-- `.github/workflows/` — `ci.yaml` (`pre-commit-all`, `rust`, `static-binaries`, `image`,
+- `.github/workflows/` — `ci.yaml` (`changes`, which decides from `scripts/ci-changes.sh` what a
+  change can affect; `pre-commit-all`, `rust`, `audit`, `static-binaries`, `image`,
   `conventional-commits` and the `ci-result` aggregator; the reviewdog jobs on pull requests),
   `release.yaml` (`dependabot`, `guard`, `ci-green`, `audit`, `build`, `release`; [`docs/internal/release.md`](docs/internal/release.md)),
   `scheduled-scan.yaml` and `pre-commit-warmup.yaml`. Shared steps come from
@@ -151,6 +153,14 @@ The ones to keep in mind while writing code:
   the raw path or by a token.
 - **The configuration fails closed.** Unknown keys, nulls and invalid values are refused at
   startup (exit 1), every problem reported at once by key and source, never by value.
+- **Only `changes` decides a skip, and it fails closed.** A CI job may be skipped only on an
+  explicit lowercase `false` from `scripts/ci-changes.sh` (ci.yaml's `changes` job): from the
+  checked-out merge commit on a pull request, from `before` to `HEAD` on a push. Only a change to
+  a dependency input or a diff it cannot establish runs `audit` on a push or a pull request, and a
+  manual dispatch always runs it. A missing output never skips a job; a malformed one (`FALSE`,
+  which GitHub's case-insensitive condition reads as `false`) can skip it, but cannot make the skip
+  pass: `ci-result`'s jq compares case-sensitively. A path added to its documentation list that
+  code or tests read is a finding.
 - **The clock is injected; nothing is spawned or written.** `clippy.toml` bans the wall-clock
   reads, `Command::new` and file writes; a test that needs one carries an
   `#[expect(clippy::disallowed_methods, reason = "...")]`.
@@ -189,6 +199,7 @@ Run before considering an edit done. `make check` applies to every row.
 | `.github/workflows/**`, `.github/dependabot.yml` | `pre-commit run actionlint --all-files`, `cargo test -p meta`; for `release.yaml`, keep `docs/internal/release.md` in step |
 | `.pre-commit-config.yaml`, `Makefile`, `.mk/**` | `cargo test -p meta --test toolchain --test vacuous_flags --test ci_gates`, `make help` |
 | `scripts/check-license-headers.sh` | `cargo test -p meta --test license_headers` |
+| `scripts/ci-changes.sh` | `cargo test -p meta --test ci_gates`; shellcheck (in `make check`) |
 | `scripts/hooks/rustfmt-on-edit.sh` | shellcheck (in `make check`); run it once by editing a `.rs` file in Claude Code |
 | `meta/**` | `cargo test -p meta`; break the guarded thing once and see the test fail |
 | `**/*.md` | `pre-commit run lychee --all-files` and `pre-commit run markdownlint-cli2 --files <file>`; prose wraps at 100 columns |
