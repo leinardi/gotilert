@@ -286,8 +286,11 @@ jobs:
   # plus cargo-deny's licences, bans and sources, offline; the advisories are the audit job's. The
   # toolchain matches rust-toolchain.toml.
   # The tests include the meta crate's. The cache is saved only on main, the one ref whose caches
-  # every pull request can restore, under shared-key ci, which pre-commit-all restores too.
+  # every pull request can restore, under shared-key ci, which pre-commit-all restores too. Skipped
+  # only on a pull request that changes documentation alone (code=false from the changes job).
   rust:
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -381,19 +384,22 @@ jobs:
       - name: Check dependencies with cargo-deny
         run: make rust-deny
 
-  # The release's packaging path, on every pull request and every push to main: the static release
-  # binaries built with the release's own make target (rust-release-binaries), then the image's
-  # prebuilt target, which COPYs those binaries, for both shipped platforms. linux/amd64 runs the
-  # full image suite natively; linux/arm64 runs the reduced suite under QEMU (the binary's ELF machine and
-  # static linking, its mode and owner, the image config, the container starting, logging its
-  # stamps and serving them on /metrics). Both check that the image binary is byte for byte the dist/ binary built here. The
-  # release builds the same target from the same make target on the same base tag, and runs only
+  # The release's packaging path, on every push to main and every pull request that changes more
+  # than documentation (code=false from the changes job skips static-binaries, and image with it):
+  # the static release binaries built with the release's own make target (rust-release-binaries),
+  # then the image's prebuilt target, which COPYs those binaries, for both shipped platforms.
+  # linux/amd64 runs the full image suite natively; linux/arm64 runs the reduced suite under QEMU
+  # (the binary's ELF machine and static linking, its mode and owner, the image config, the
+  # container starting, logging its stamps and serving them on /metrics). Both check that the image
+  # binary is byte for byte the dist/ binary built here. The release builds the same target from the same make target on the same base tag, and runs only
   # the short smoke tier of the same script (docs/internal/release.md, "What CI proves").
   #
   # The static release binaries the image job packages, built in a job that holds no secret: the
   # Cargo build runs dependency code (build scripts, proc macros), and the dhi.io credential lives
   # only in the image job, which starts from a fresh checkout and takes the binaries as an artifact.
   static-binaries:
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -471,7 +477,9 @@ jobs:
   # releases, and only this job on that commit proves its packaging. The prebuilt target never
   # touches dhi.io/rust, but its base, dhi.io/static, needs a dhi.io login. A pull request from a
   # fork gets no secret: there the job says so in a notice and checks nothing, and the push to main
-  # after the merge runs it in full. Anywhere else a missing secret fails the job.
+  # after the merge runs it in full. Anywhere else a missing secret fails the job. It has no condition
+  # of its own: it needs static-binaries, so it runs exactly when that job succeeded and is skipped
+  # with it on a documentation-only pull request (a job condition can read only its direct needs).
   image:
     needs: static-binaries
     runs-on: ubuntu-latest
@@ -561,12 +569,13 @@ jobs:
 
   # The one check that stands for the rest, for the branch ruleset to require and for release.yaml
   # to gate on: GitHub counts a skipped required job as passing, so this job runs always and decides.
-  # Every needed job must succeed, but for two skips: the pull-request-only conventional-commits job
-  # on a push or a dispatch, and the audit job on a pull request or a push for which the changes job
-  # wrote exactly deps=false. jq compares case-sensitively, so a malformed output that GitHub's
-  # case-insensitive condition took for false (FALSE) cannot make that skip pass, and a missing
-  # output never skipped the job. The reviewdog jobs only annotate pull requests and are not needed: pre-commit-all is
-  # the gate they annotate for.
+  # Every needed job must succeed, but for three skips: the pull-request-only conventional-commits
+  # job on a push or a dispatch; the audit job on a pull request or a push for which the changes job
+  # wrote exactly deps=false; and rust, static-binaries and image on a pull request for which it
+  # wrote exactly code=false. jq compares case-sensitively, so a malformed output that GitHub's
+  # case-insensitive condition took for false (FALSE) cannot make a skip pass, and a missing output
+  # never skipped a job. The reviewdog jobs only annotate pull requests and are not needed:
+  # pre-commit-all is the gate they annotate for.
   ci-result:
     if: always()
     needs:
@@ -585,10 +594,11 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          CODE: ${{ needs.changes.outputs.code }}
           DEPS: ${{ needs.changes.outputs.deps }}
         run: |
           set -euo pipefail
-          failed="$(jq -r --arg event "${EVENT}" --arg deps "${DEPS}" '
+          failed="$(jq -r --arg event "${EVENT}" --arg code "${CODE}" --arg deps "${DEPS}" '
             to_entries[]
             | select(.value.result != "success")
             | select(
@@ -600,6 +610,11 @@ jobs:
                       .key == "audit"
                       and ($event == "pull_request" or $event == "push")
                       and $deps == "false"
+                    )
+                    or (
+                      (.key == "rust" or .key == "static-binaries" or .key == "image")
+                      and $event == "pull_request"
+                      and $code == "false"
                     )
                   )
                 ) | not

@@ -155,7 +155,10 @@ The ones to keep in mind while writing code:
   startup (exit 1), every problem reported at once by key and source, never by value.
 - **Only `changes` decides a skip, and it fails closed.** A CI job may be skipped only on an
   explicit lowercase `false` from `scripts/ci-changes.sh` (ci.yaml's `changes` job): from the
-  checked-out merge commit on a pull request, from `before` to `HEAD` on a push. Only a change to
+  checked-out merge commit on a pull request, from `before` to `HEAD` on a push. A pull request
+  with any path outside its documentation list runs `rust`, `static-binaries` and `image`; a push
+  always does. `image` follows `static-binaries` through its `needs` (a job condition reads only
+  its direct needs). Only a change to
   a dependency input or a diff it cannot establish runs `audit` on a push or a pull request, and a
   manual dispatch always runs it. A missing output never skips a job; a malformed one (`FALSE`,
   which GitHub's case-insensitive condition reads as `false`) can skip it, but cannot make the skip

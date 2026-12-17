@@ -253,7 +253,9 @@ being released:
   unrelated pull request. The release checks the advisories itself, in its own `audit` job, and
   `scheduled-scan.yaml` every week.
 - **The packaging was tested on that commit.** `ci-result` needs the `static-binaries` and `image`
-  jobs, which run on every pull request and every push, with no path filter. `static-binaries`
+  jobs, which run on every push and on every pull request that changes more than documentation,
+  with no path filter: only `changes`'s exact `code=false` on a pull request skips them (and
+  `rust`), so a push to `main`, which the release reads, always runs them. `static-binaries`
   builds the static binaries with `make rust-release-binaries`, the release's own make target, in a
   job that holds no secret; `image` takes them as an artifact, logs in to `dhi.io` and builds the
   `prebuilt` image target from them for both platforms:
@@ -518,15 +520,17 @@ gotilert's module of `stacks/github-repos/repos.tf`, never by hand or with
 The check to require is `ci-result`, set there as
 `default_branch_required_checks = ["ci-result"]`. `ci-result` needs every other job of `ci.yaml`
 (`changes`, `pre-commit-all`, `conventional-commits`, `rust`, `audit`, `static-binaries` and
-`image`) and fails unless each one succeeded, but for two skips: `conventional-commits` off pull
-requests, and `audit` on a pull request or a push for which `changes` wrote exactly
-`deps=false`. A new `ci.yaml` job therefore becomes required by joining `ci-result`'s `needs`, not
-the ruleset, and GitHub counting a skipped required job as passing is why the jobs themselves are
-not listed. The reviewdog annotation jobs (`actionlint`, `pre-commit-hooks`, `markdownlint`, `shellcheck`,
-`yamllint`) stay optional: they duplicate `pre-commit-all` as inline comments. None of these
-workflows uses path filters, so every required check reports on every pull request: a job the
-change cannot affect is skipped inside the run, by `changes`'s decision, and `ci-result` still
-runs and decides.
+`image`) and fails unless each one succeeded, but for three skips: `conventional-commits` off pull
+requests; `audit` on a pull request or a push for which `changes` wrote exactly `deps=false`;
+and `rust`, `static-binaries` and `image` on a pull request for which it wrote exactly
+`code=false` (every changed path is documentation: `docs/`, Markdown, `.agents/`, `.serena/`,
+`LICENSE` or `.coderabbit.yaml`, and none a dependency input). A new `ci.yaml` job therefore
+becomes required by joining `ci-result`'s `needs`, not the ruleset, and GitHub counting a skipped
+required job as passing is why the jobs themselves are not listed. The reviewdog annotation jobs
+(`actionlint`, `pre-commit-hooks`, `markdownlint`, `shellcheck`, `yamllint`) stay optional: they
+duplicate `pre-commit-all` as inline comments. None of these workflows uses path filters, so
+every required check reports on every pull request: a job the change cannot affect is skipped
+inside the run, by `changes`'s decision, and `ci-result` still runs and decides.
 
 The release does not depend on the rule: it reads `ci-result` of the commit's `ci.yaml` push run
 itself (`require-ci-green`).
