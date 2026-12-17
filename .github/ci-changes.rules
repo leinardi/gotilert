@@ -15,13 +15,14 @@ code,deps  rust-toolchain.toml
 code,deps  scripts/bootstrap-mk-common.sh
 code,deps  .github/workflows/ci.yaml
 
-# Documentation, which no build, test or image job reads.
+# Documentation and the configuration no build, test or image job reads.
 none       docs/*
 none       *.md
 none       .agents/*
 none       .serena/*
 none       LICENSE
 none       .coderabbit.yaml
+none       .license-headers.conf
 
 code       src/*
 code       tests/*
