@@ -11,7 +11,7 @@ The port builds on the crates shared with swarm-scheduler-exporter, swarm-device
 bitgauge, from [rust-common](https://github.com/leinardi/rust-common), pinned by release tag.
 `make rust-pin-bump TAG=vX.Y.Z` moves the pin and the next line together.
 
-The current pin is v4.0.0. <!-- rust-pin-current -->
+The current pin is v4.1.0. <!-- rust-pin-current -->
 
 ## Decisions
 
@@ -176,12 +176,10 @@ rather than as an empty copy.
 
 ## Meta-tests
 
-The `meta` crate replaced the Go meta-tests under `test/`: `workspace_lints` (every member opts
-into `[workspace.lints]`), `rust_common_pins` (one rust-common tag), `rust_common_boundary` (one
-package per crate crossing rust-common's API, with two negative controls: a second
-prometheus-client, and one declared beside service-kit's re-export), `toolchain` (the pins and the
-whole-tree hooks), `dockerfiles` (the image's stages, posture, labels and build context),
-`vacuous_flags`, `ci_gates` (with a check that the `ci-result` aggregator's jq filter decides as
-its comment says) and `license_headers` (which drives `scripts/check-license-headers.sh` in
-scratch repositories). The release tooling moved over before the cutover, in the same pull
-request, so nothing shipped early.
+The `meta` crate replaced the Go meta-tests under `test/`: `workspace_lints` (every member opts into
+`[workspace.lints]`), `rust_common_pins` (one rust-common tag), `rust_common_boundary` (one package
+per crate crossing rust-common's API), `toolchain` (the pins and the whole-tree hooks),
+`dockerfiles` (the image's stages, posture, labels and build context), `vacuous_flags`, `ci_gates`
+(which CI jobs a change may skip, and the release's gate on CI) and `license_headers` (which drives
+`scripts/check-license-headers.sh` in scratch repositories). The release tooling moved over before
+the cutover, in the same pull request, so nothing shipped early.

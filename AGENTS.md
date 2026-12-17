@@ -87,8 +87,8 @@ Two workspace members, listed explicitly in the root `Cargo.toml`, both under th
 - `meta/` — the meta-tests, which check the repository rather than the gateway by running
   repo-meta's checks with this repository's parameters: the toolchain pins and the whole-tree
   hooks (`toolchain.rs`), the Dockerfile's frontend, stages, posture and build context
-  (`dockerfiles.rs`), no gate flag that passes on nothing (`vacuous_flags.rs`), the `ci-result`
-  aggregator and the release's CI gates (`ci_gates.rs`), the licence-header check
+  (`dockerfiles.rs`), no gate flag that passes on nothing (`vacuous_flags.rs`), which CI jobs a
+  change may skip and the release's gate on CI (`ci_gates.rs`), the licence-header check
   (`license_headers.rs`), the workspace lints, the rust-common pins and boundary.
 - `deployments/docker/` — the Dockerfile (`dhi.io` bases pinned by tag, deliberately not by
   digest: dhi.io rebuilds its tags too often; the `# syntax` frontend by digest; two targets on one
@@ -96,11 +96,12 @@ Two workspace members, listed explicitly in the root `Cargo.toml`, both under th
   cargo-zigbuild, and `prebuilt`, which COPYs the release binary from the `dist` build context),
   its `Dockerfile.dockerignore` (the context is the repository root), the image test's
   `config.yaml` and a compose example.
-- `.github/workflows/` — `ci.yaml` (`changes`, which decides from `scripts/ci-changes.sh` what a
+- `.github/workflows/` — `ci.yaml` (`changes`, which decides from `.github/ci-changes.rules` what a
   change can affect; `pre-commit-all`, `rust`, `audit`, `static-binaries`, `image`,
   `conventional-commits` and the `ci-result` aggregator; the reviewdog jobs on pull requests),
-  `release.yaml` (`dependabot`, `guard`, `ci-green`, `audit`, `build`, `release`; [`docs/internal/release.md`](docs/internal/release.md)),
-  `scheduled-scan.yaml` and `pre-commit-warmup.yaml`. Shared steps come from
+  `release.yaml` (`dependabot`, `guard`, `ci-green`, `audit`, `build`, `release`;
+  [`docs/internal/release.md`](docs/internal/release.md)), `scheduled-scan.yaml` and
+  `pre-commit-warmup.yaml`. Shared steps come from
   [gh-composite-actions](https://github.com/leinardi/gh-composite-actions), pinned by SHA.
   `.trivyignore.yaml` holds the scans' accepted findings.
 - `docs/` — `migration.md` (1.x to 2.0) for users; `internal/release.md` (how a release is cut
@@ -154,17 +155,15 @@ The ones to keep in mind while writing code:
 - **The configuration fails closed.** Unknown keys, nulls and invalid values are refused at
   startup (exit 1), every problem reported at once by key and source, never by value.
 - **Only `changes` decides a skip, and it fails closed.** Beside the event-based skips
-  (`conventional-commits` and the reviewdog jobs run on pull requests only), a CI job may be
-  skipped only on an explicit lowercase `false` from `scripts/ci-changes.sh` (ci.yaml's `changes`
-  job): from the checked-out merge commit on a pull request, from `before` to `HEAD` on a push. A
-  pull request with any path outside its documentation list runs `rust`, `static-binaries` and
-  `image`; a push always does. `image` follows `static-binaries` through its `needs` (a job
-  condition reads only its direct needs). Only a change to a dependency input, a diff it cannot
-  establish or a failed `changes` job runs `audit` on a push or a pull request, and a
-  manual dispatch always runs it. A missing output never skips a job; a malformed one (`FALSE`,
-  which GitHub's case-insensitive condition reads as `false`) can skip it, but cannot make the skip
-  pass: `ci-result`'s jq compares case-sensitively. A path added to its documentation list that
-  code or tests read is a finding.
+  (`conventional-commits` and the reviewdog jobs run on pull requests only), a CI job may be skipped
+  only when the changed paths of the checked-out merge commit cannot affect it, as decided by
+  gh-composite-actions' `ci-changes` with the base commit's `.github/ci-changes.rules` (ci.yaml's
+  `changes` job). It fails closed: a path no rule matches, a diff it cannot establish, a change of
+  the rules themselves, or a missing or malformed decision runs everything, and `ci-result` accepts
+  a skip only on an explicit lowercase `false` from `changes`. Pushes to `main` and manual
+  dispatches skip nothing but the advisories (`audit`), which the release's own `audit` job and the
+  weekly scan run. `image` also waits for `static-binaries` to succeed. A path given a `none` rule
+  must be one no build, test or image job reads, and a new top-level file needs a rule.
 - **The clock is injected; nothing is spawned or written.** `clippy.toml` bans the wall-clock
   reads, `Command::new` and file writes; a test that needs one carries an
   `#[expect(clippy::disallowed_methods, reason = "...")]`.
@@ -203,7 +202,7 @@ Run before considering an edit done. `make check` applies to every row.
 | `.github/workflows/**`, `.github/dependabot.yml` | `pre-commit run actionlint --all-files`, `cargo test -p meta`; for `release.yaml`, keep `docs/internal/release.md` in step |
 | `.pre-commit-config.yaml`, `Makefile`, `.mk/**` | `cargo test -p meta --test toolchain --test vacuous_flags --test ci_gates`, `make help` |
 | `scripts/check-license-headers.sh` | `cargo test -p meta --test license_headers` |
-| `scripts/ci-changes.sh` | `cargo test -p meta --test ci_gates`; shellcheck (in `make check`) |
+| `.github/ci-changes.rules` | `cargo test -p meta --test ci_gates`; keep the skip invariant above and `docs/internal/release.md#required-checks` true |
 | `scripts/hooks/rustfmt-on-edit.sh` | shellcheck (in `make check`); run it once by editing a `.rs` file in Claude Code |
 | `meta/**` | `cargo test -p meta`; break the guarded thing once and see the test fail |
 | `**/*.md` | `pre-commit run lychee --all-files` and `pre-commit run markdownlint-cli2 --files <file>`; prose wraps at 100 columns |

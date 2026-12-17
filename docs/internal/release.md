@@ -244,14 +244,14 @@ being released:
   tests, the docs and cargo-deny's licences, bans and sources, offline) and `pre-commit-all` (every
   hook on every file).
 - **The advisories are not what the push run proves.** `ci.yaml`'s `audit` job (every cargo-deny
-  check, advisories included) runs on a pull request or a push whose diff changes an input of `make
-  rust-deny` (`Cargo.toml` or `Cargo.lock` at any depth, `deny.toml`, the toolchain, the make logic,
-  `ci.yaml` or `scripts/ci-changes.sh`), on one whose diff cannot be established or whose `changes`
-  job failed, and on every manual dispatch; `changes` (`scripts/ci-changes.sh`) decides, and
-  `ci-result` accepts the skip only on its exact `deps=false`. So a push that changes no dependency
-  input skips it, and an advisory published against a crate nobody touched fails neither that push
-  nor an unrelated pull request. The release checks the advisories itself, in its own `audit` job,
-  and `scheduled-scan.yaml` every week.
+  check, advisories included) runs only on a pull request that changes an input of `make rust-deny`
+  (`Cargo.toml` or `Cargo.lock` at any depth, `deny.toml`, the toolchain, the make logic or
+  `ci.yaml`) or a path the rules do not know, on one whose diff cannot be established, and when the
+  `changes` job failed; `changes` (`.github/ci-changes.rules`) decides, and `ci-result` accepts the
+  skip only on its exact `deps=false`. So a push and a manual dispatch skip it, and an advisory
+  published against a crate nobody touched fails neither `main` nor an unrelated pull request. The
+  release checks the advisories itself, in its own `audit` job, and `scheduled-scan.yaml` every
+  week.
 - **The packaging was tested on that commit.** `ci-result` needs the `static-binaries` and `image`
   jobs, which run on every push and on every pull request that changes more than documentation,
   with no path filter: only `changes`'s exact `code=false` on a pull request skips them (and
@@ -517,20 +517,23 @@ check for that. The rulesets are managed as code in
 gotilert's module of `stacks/github-repos/repos.tf`, never by hand or with
 `gh api`: a change to them is a pull request there.
 
-The check to require is `ci-result`, set there as
-`default_branch_required_checks = ["ci-result"]`. `ci-result` needs every other job of `ci.yaml`
-(`changes`, `pre-commit-all`, `conventional-commits`, `rust`, `audit`, `static-binaries` and
-`image`) and fails unless each one succeeded, but for three skips: `conventional-commits` off pull
-requests; `audit` on a pull request or a push for which `changes` wrote exactly `deps=false`;
-and `rust`, `static-binaries` and `image` on a pull request for which it wrote exactly
-`code=false` (every changed path is documentation: `docs/`, Markdown, `.agents/`, `.serena/`,
-`LICENSE` or `.coderabbit.yaml`, and none a dependency input). A new `ci.yaml` job therefore
-becomes required by joining `ci-result`'s `needs`, not the ruleset, and GitHub counting a skipped
-required job as passing is why the jobs themselves are not listed. The reviewdog annotation jobs
-(`actionlint`, `pre-commit-hooks`, `markdownlint`, `shellcheck`, `yamllint`) stay optional: they
-duplicate `pre-commit-all` as inline comments. None of these workflows uses path filters, so
-every required check reports on every pull request: a job the change cannot affect is skipped
-inside the run, by `changes`'s decision, and `ci-result` still runs and decides.
+The check to require is `ci-result`, set there as `default_branch_required_checks = ["ci-result"]`.
+`ci-result` needs every other job of `ci.yaml` (`changes`, `pre-commit-all`, `conventional-commits`,
+`rust`, `audit`, `static-binaries` and `image`) and fails unless each one succeeded, with three
+exceptions (gh-composite-actions' `ci-result`): `conventional-commits` may be skipped off pull
+requests; `rust`, `static-binaries` and `image` on a pull request for which `changes` decided
+exactly `code=false` (every changed path is documentation: `docs/`, Markdown, `.agents/`,
+`.serena/`, `LICENSE` or `.coderabbit.yaml`, and none a dependency input); and `audit` wherever
+`changes` decided exactly `deps=false`: a push, a dispatch, or a pull request that changes no input
+of `make rust-deny`. A new `ci.yaml` job therefore becomes required by joining `ci-result`'s `needs`
+and the `jobs` it passes the action, not the ruleset, and GitHub counting a skipped required job as
+passing is why the jobs themselves are not listed. The reviewdog annotation jobs (`actionlint`,
+`pre-commit-hooks`, `markdownlint`, `shellcheck`, `yamllint`) stay optional: they duplicate
+`pre-commit-all` as inline comments. None of these workflows uses path filters, so every required
+check reports on every pull request: a job the change cannot affect is skipped inside the run, by
+`changes`'s decision, and `ci-result` still runs and decides. The decision comes from the merge
+commit the run checked out and the base's `.github/ci-changes.rules`, and fails closed
+(`meta/tests/ci_gates.rs`).
 
 The release does not depend on the rule: it reads `ci-result` of the commit's `ci.yaml` push run
 itself (`require-ci-green`).
