@@ -77,3 +77,5 @@ gh attestation verify gotilert-linux-amd64 --repo leinardi/gotilert \
 ```
 
 Releases up to and including v1.0.3 predate this release workflow and carry neither.
+
+<!-- Throwaway change for a CI check. -->
