@@ -300,10 +300,9 @@ request-controlled value is a cardinality finding.
 `meta/tests/` guards claims the code cannot check for itself: the toolchain pins and whole-tree
 hooks (`toolchain.rs`), the Dockerfile's frontend, stages, posture and context (`dockerfiles.rs`),
 no vacuous gate flag (`vacuous_flags.rs`), the CI skips and the release's gate (`ci_gates.rs`), the
-licence headers (`license_headers.rs`, driving `scripts/check-license-headers.sh`), the workspace
-lints and the rust-common pins and boundary. Run the vacuity pass on every one the diff touches, or
-whose input it changes: break the guarded thing once (move a pin, drop the `USER`, strip a header,
-add `|| true` to a recipe, drop a job from `ci-result`) and see whether the test still fails. A
+workspace lints and the rust-common pins and boundary. Run the vacuity pass on every one the diff
+touches, or whose input it changes: break the guarded thing once (move a pin, drop the `USER`, add
+`|| true` to a recipe, drop a job from `ci-result`) and see whether the test still fails. A
 check that passes because its file list is empty, its pattern matches nothing or its rule never ran
 is a false pass: a finding. Every rule needs a negative control on an altered copy of the real file;
 a change that drops one, widens an allowlist or narrows a walk is a finding unless it says why.
@@ -393,9 +392,10 @@ exercises end to end. Judge what is missing against `AGENTS.md`'s *Validation ma
 changed path owes the checks its row names, and a gate that was impractical (no `dhi.io` login, no
 network) is unverified, not passed. A failure in that evidence caused by the change is a confirmed
 finding. Never say that a check you did not see passed. Judge whether the change's tests prove it:
-a behavior change needs a test that fails on the old code; a change to `meta/**` or
-`scripts/check-license-headers.sh` needs the mutation from the meta-test pass shown to make the
-check fail. When invoked directly, one focused test
+a behavior change needs a test that fails on the old code; a change to `meta/**` needs the mutation
+from the meta-test pass shown to make the check fail, and one to `.license-headers.conf` a governed
+file without its header shown to fail the hook.
+When invoked directly, one focused test
 (`cargo test --lib server::tests::a_query_token_is_never_logged`, or
 `cargo test --test gateway the_token_precedence_holds`) may be run to confirm a single suspected
 finding, never a full suite or gate. A candidate that is neither reproduced nor traced end to end

@@ -523,16 +523,16 @@ The check to require is `ci-result`, set there as `default_branch_required_check
 exceptions (gh-composite-actions' `ci-result`): `conventional-commits` may be skipped off pull
 requests; `rust`, `static-binaries` and `image` on a pull request for which `changes` decided
 exactly `code=false` (every changed path is documentation: `docs/`, Markdown, `.agents/`,
-`.serena/`, `LICENSE` or `.coderabbit.yaml`, and none a dependency input); and `audit` wherever
-`changes` decided exactly `deps=false`: a push, a dispatch, or a pull request that changes no input
-of `make rust-deny`. A new `ci.yaml` job therefore becomes required by joining `ci-result`'s `needs`
-and the `jobs` it passes the action, not the ruleset, and GitHub counting a skipped required job as
-passing is why the jobs themselves are not listed. The reviewdog annotation jobs (`actionlint`,
-`pre-commit-hooks`, `markdownlint`, `shellcheck`, `yamllint`) stay optional: they duplicate
-`pre-commit-all` as inline comments. None of these workflows uses path filters, so every required
-check reports on every pull request: a job the change cannot affect is skipped inside the run, by
-`changes`'s decision, and `ci-result` still runs and decides. The decision comes from the merge
-commit the run checked out and the base's `.github/ci-changes.rules`, and fails closed
+`.serena/`, `LICENSE`, `.coderabbit.yaml` or `.license-headers.conf`, and none a dependency input);
+and `audit` wherever `changes` decided exactly `deps=false`: a push, a dispatch, or a pull request
+that changes no input of `make rust-deny`. A new `ci.yaml` job therefore becomes required by joining
+`ci-result`'s `needs` and the `jobs` it passes the action, not the ruleset, and GitHub counting a
+skipped required job as passing is why the jobs themselves are not listed. The reviewdog annotation
+jobs (`actionlint`, `pre-commit-hooks`, `markdownlint`, `shellcheck`, `yamllint`) stay optional:
+they duplicate `pre-commit-all` as inline comments. None of these workflows uses path filters, so
+every required check reports on every pull request: a job the change cannot affect is skipped inside
+the run, by `changes`'s decision, and `ci-result` still runs and decides. The decision comes from
+the merge commit the run checked out and the base's `.github/ci-changes.rules`, and fails closed
 (`meta/tests/ci_gates.rs`).
 
 The release does not depend on the rule: it reads `ci-result` of the commit's `ci.yaml` push run

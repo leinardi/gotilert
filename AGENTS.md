@@ -88,8 +88,8 @@ Two workspace members, listed explicitly in the root `Cargo.toml`, both under th
   repo-meta's checks with this repository's parameters: the toolchain pins and the whole-tree
   hooks (`toolchain.rs`), the Dockerfile's frontend, stages, posture and build context
   (`dockerfiles.rs`), no gate flag that passes on nothing (`vacuous_flags.rs`), which CI jobs a
-  change may skip and the release's gate on CI (`ci_gates.rs`), the licence-header check
-  (`license_headers.rs`), the workspace lints, the rust-common pins and boundary.
+  change may skip and the release's gate on CI (`ci_gates.rs`), the workspace lints, the
+  rust-common pins and boundary.
 - `deployments/docker/` — the Dockerfile (`dhi.io` bases pinned by tag, deliberately not by
   digest: dhi.io rebuilds its tags too often; the `# syntax` frontend by digest; two targets on one
   `base` stage: `runtime`, the default, whose build stage cross-compiles a static musl binary with
@@ -107,10 +107,11 @@ Two workspace members, listed explicitly in the root `Cargo.toml`, both under th
 - `docs/` — `migration.md` (1.x to 2.0) for users; `internal/release.md` (how a release is cut
   and recovered, and what CI proves for it), `internal/rust-port.md` (the port's decisions, test
   mapping and deliberate differences) and `internal/history/`.
-- `scripts/` — the licence-header check, `image-test.sh` (the image tests in three tiers: CI's
-  full amd64 and reduced arm64 suites, and the release's smoke test), the make-common bootstrap and
-  the Claude Code `rustfmt` hook (`scripts/hooks/rustfmt-on-edit.sh`, wired in
-  `.claude/settings.json`).
+- `.license-headers.conf` — which files carry the licence header and its text, for make-common's
+  `check-license-headers` hook.
+- `scripts/` — `image-test.sh` (the image tests in three tiers: CI's full amd64 and reduced arm64
+  suites, and the release's smoke test), the make-common bootstrap and the
+  Claude Code `rustfmt` hook (`scripts/hooks/rustfmt-on-edit.sh`, wired in `.claude/settings.json`).
 
 ### Shared code: rust-common
 
@@ -186,9 +187,9 @@ The ones to keep in mind while writing code:
 ## Licence headers
 
 Every Rust and shell source, Dockerfile, Makefile and repo-local `.mk` snippet carries the MIT
-header, with the year of the file's first commit (`scripts/check-license-headers.sh`, the
-always-run `check-license-headers` hook, tested by `meta/tests/license_headers.rs`). The
-make-common files are exempt: they carry make-common's own.
+header, with the year of the file's first commit (`.license-headers.conf`, read by make-common's
+always-run `check-license-headers` hook). The make-common files are exempt: they carry make-common's
+own.
 
 ## Validation matrix
 
@@ -201,7 +202,7 @@ Run before considering an edit done. `make check` applies to every row.
 | `deployments/docker/**`, `droast.toml`, `scripts/image-test.sh`, the Makefile's `RUST_RELEASE_*` settings | `cargo test -p meta --test dockerfiles --test toolchain`; `make rust-release-dist`, then `make image-build-test`, and with QEMU `make image-build-test IMAGE_PLATFORM=linux/arm64 IMAGE_TEST_TIER=reduced`; `make docker-build` (all need a `dhi.io` login); keep `docs/internal/release.md#what-ci-proves` true |
 | `.github/workflows/**`, `.github/dependabot.yml` | `pre-commit run actionlint --all-files`, `cargo test -p meta`; for `release.yaml`, keep `docs/internal/release.md` in step |
 | `.pre-commit-config.yaml`, `Makefile`, `.mk/**` | `cargo test -p meta --test toolchain --test vacuous_flags --test ci_gates`, `make help` |
-| `scripts/check-license-headers.sh` | `cargo test -p meta --test license_headers` |
+| `.license-headers.conf` | `pre-commit run check-license-headers --all-files`, and see a file without the header fail it |
 | `.github/ci-changes.rules` | `cargo test -p meta --test ci_gates`; keep the skip invariant above and `docs/internal/release.md#required-checks` true |
 | `scripts/hooks/rustfmt-on-edit.sh` | shellcheck (in `make check`); run it once by editing a `.rs` file in Claude Code |
 | `meta/**` | `cargo test -p meta`; break the guarded thing once and see the test fail |
