@@ -244,14 +244,14 @@ being released:
   tests, the docs and cargo-deny's licences, bans and sources, offline) and `pre-commit-all` (every
   hook on every file).
 - **The advisories are not what the push run proves.** `ci.yaml`'s `audit` job (every cargo-deny
-  check, advisories included) runs on a pull request or a push whose diff changes an input of
-  `make rust-deny` (`Cargo.toml` or `Cargo.lock` at any depth, `deny.toml`, the toolchain, the
-  make logic, `ci.yaml` or `scripts/ci-changes.sh`), on one whose diff cannot be established, and
-  on every manual dispatch; `changes` (`scripts/ci-changes.sh`) decides, and `ci-result` accepts
-  the skip only on its exact `deps=false`. So a push that changes no dependency input skips it,
-  and an advisory published against a crate nobody touched fails neither that push nor an
-  unrelated pull request. The release checks the advisories itself, in its own `audit` job, and
-  `scheduled-scan.yaml` every week.
+  check, advisories included) runs on a pull request or a push whose diff changes an input of `make
+  rust-deny` (`Cargo.toml` or `Cargo.lock` at any depth, `deny.toml`, the toolchain, the make logic,
+  `ci.yaml` or `scripts/ci-changes.sh`), on one whose diff cannot be established or whose `changes`
+  job failed, and on every manual dispatch; `changes` (`scripts/ci-changes.sh`) decides, and
+  `ci-result` accepts the skip only on its exact `deps=false`. So a push that changes no dependency
+  input skips it, and an advisory published against a crate nobody touched fails neither that push
+  nor an unrelated pull request. The release checks the advisories itself, in its own `audit` job,
+  and `scheduled-scan.yaml` every week.
 - **The packaging was tested on that commit.** `ci-result` needs the `static-binaries` and `image`
   jobs, which run on every push and on every pull request that changes more than documentation,
   with no path filter: only `changes`'s exact `code=false` on a pull request skips them (and

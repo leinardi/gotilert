@@ -267,17 +267,20 @@ request-controlled value is a cardinality finding.
   `pre-commit-all`, `conventional-commits`, `rust`, `audit`, `static-binaries` and `image`
   (`meta/tests/ci_gates.rs`). A new gate joins its `needs`; a gate job left out of it is never
   required, a finding.
-- **Only `changes` decides a skip, and it fails closed.** A job may be skipped only on an explicit
-  lowercase `false` from `scripts/ci-changes.sh`: from the merge commit on a pull request, from
-  `before` to `HEAD` on a push; an unknown base, a failed diff or an empty list writes `true` for
-  both. `rust` and `static-binaries` skip only on a pull request with exactly `code=false`, and
-  `image` only with `static-binaries` (it needs it, and a condition on `needs.changes` in a job that
-  does not need `changes` never reads it). `audit` runs on every manual dispatch, and `ci-result`
-  accepts its skip only on a pull request or a push with exactly `deps=false`, and the build skips
-  only on a pull request with exactly `code=false` (jq, case-sensitive: GitHub's `!=` is not, so
-  `FALSE` can skip a job but never pass the gate). A skip decided anywhere else, a
-  `ci-changes.sh` dependency list that stops covering the `cargo-deny` hook's `files`, or a path
-  added to its documentation list that the build, the tests or the image read, is a finding.
+- **Only `changes` decides a skip, and it fails closed.** Beside the event-based skips
+  (`conventional-commits` and the reviewdog jobs run on pull requests only, which `ci-result`
+  accepts off pull requests or does not need), a job may be skipped only on an explicit lowercase
+  `false` from `scripts/ci-changes.sh`: from the merge commit on a pull request, from `before` to
+  `HEAD` on a push; an unknown base, a failed diff or an empty list writes `true` for both, and a
+  failed `changes` job runs `audit` (`!cancelled()`). `rust` and `static-binaries` skip only on a
+  pull request with exactly `code=false`, and `image` only with `static-binaries` (it needs it, and
+  a condition on `needs.changes` in a job that does not need `changes` never reads it). `audit`
+  runs on every manual dispatch, and `ci-result` accepts its skip only on a pull request or a push
+  with exactly `deps=false`, and the build skips only on a pull request with exactly `code=false`
+  (jq, case-sensitive: GitHub's `!=` is not, so `FALSE` can skip a job but never pass the gate). A
+  skip decided anywhere else, a `ci-changes.sh` dependency list that stops covering the
+  `cargo-deny` hook's `files`, or a path added to its documentation list that the build, the tests
+  or the image read, is a finding.
 - Trivy exceptions live only in `.trivyignore.yaml`, each scoped to paths or purls with a
   `statement` saying why and an `expired_at` date. Trivy itself is never pinned (`toolchain.rs`).
 - Every workflow starts at `permissions: contents: read`; a job asks for more only with a comment

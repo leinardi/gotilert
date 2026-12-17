@@ -86,10 +86,13 @@ const HOOK_COMMANDS: &[(&str, &str)] = &[
     ("cargo-doc", "make rust-doc"),
 ];
 
-/// The audit job's condition: only a pull request or a push for which the changes job wrote
-/// `deps=false` may skip it; a manual dispatch always runs it, and a missing output runs it too.
-const DEPS_CONDITION: &str = "(github.event_name != 'pull_request' && github.event_name != 'push') \
-                              || needs.changes.outputs.deps != 'false'";
+/// The audit job's condition: only a pull request or a push for which the changes job succeeded and
+/// wrote `deps=false` may skip it; a manual dispatch always runs it, a missing output runs it, and
+/// so does a failed changes job (`!cancelled()` replaces the implicit `success()`, which would
+/// otherwise skip the audit when its classifier failed).
+const DEPS_CONDITION: &str = "${{ !cancelled() && ((github.event_name != 'pull_request' \
+                              && github.event_name != 'push') || needs.changes.result != 'success' \
+                              || needs.changes.outputs.deps != 'false') }}";
 
 /// The condition of the jobs a documentation-only pull request cannot affect (`rust` and
 /// `static-binaries`; `image` follows `static-binaries` through its `needs`): only a pull request
@@ -1705,20 +1708,42 @@ fn a_miswired_changes_decision_is_refused() {
         ]
     );
 }
-/// Whether `script` assigns `key` (`key=` not preceded by a name character), as a step writing
-/// `key` to an output does.
-fn assigns(script: &str, key: &str) -> bool {
+/// Whether the `key=` at byte `at` of `script` sits where a shell statement starts, so it assigns
+/// a shell variable (`code=0`, `local deps=...`) rather than being text a command writes out.
+fn shell_assignment(script: &str, at: usize) -> bool {
+    let line_start = script[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let before = script[line_start..at].trim_end();
+    let separators = [";", "&&", "||", "{", "("];
+    let keywords = [
+        "then", "do", "else", "export", "local", "readonly", "declare",
+    ];
+    before.is_empty()
+        || separators
+            .iter()
+            .any(|separator| before.ends_with(separator))
+        || keywords
+            .iter()
+            .any(|keyword| before == *keyword || before.ends_with(&format!(" {keyword}")))
+}
+
+/// Whether `script` writes `key` out: a `key=` not preceded by a name character that is not a shell
+/// variable assignment. In a script with a here-document every `key=` counts, since a line of one
+/// written to an output looks like an assignment.
+fn writes(script: &str, key: &str) -> bool {
+    let here_document = script.contains("<<");
     let pattern = format!("{key}=");
     script.match_indices(&pattern).any(|(at, _)| {
-        script[..at].chars().next_back().is_none_or(|before| {
+        let named = script[..at].chars().next_back().is_none_or(|before| {
             !(before.is_ascii_alphanumeric() || before == '_' || before == '-')
-        })
+        });
+        named && (here_document || !shell_assignment(script, at))
     })
 }
 
 /// Every step of `workflow` (named `file`) whose whole `run` script mentions `GITHUB_OUTPUT` and
-/// assigns `code` or `deps`: only the changes job's script may write the decision, so no other step
-/// can hand ci-result or a job condition another one, however its lines are split.
+/// writes `code` or `deps` out: only the changes job's script may write the decision, so no other
+/// step can hand ci-result or a job condition another one, however its lines are split. A shell
+/// variable of the same name that never reaches an output is not a decision.
 fn decision_writer_problems(file: &str, workflow: &Value) -> Vec<String> {
     let mut problems = Vec::new();
     let Some(jobs) = workflow["jobs"].as_object() else {
@@ -1735,7 +1760,7 @@ fn decision_writer_problems(file: &str, workflow: &Value) -> Vec<String> {
                 continue;
             };
             if script.contains("GITHUB_OUTPUT")
-                && (assigns(script, "code") || assigns(script, "deps"))
+                && (writes(script, "code") || writes(script, "deps"))
             {
                 problems.push(format!(
                     "{file}: step {index} of {job} writes code or deps to GITHUB_OUTPUT"
@@ -1746,25 +1771,58 @@ fn decision_writer_problems(file: &str, workflow: &Value) -> Vec<String> {
     problems
 }
 
+/// The workflow files directly in `dir`, sorted: GitHub runs both `.yaml` and `.yml`.
+fn workflow_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+    let mut files: Vec<std::path::PathBuf> = entries
+        .map(|entry| entry.unwrap_or_else(|error| panic!("{error}")).path())
+        .filter(|path| {
+            matches!(
+                path.extension().and_then(|extension| extension.to_str()),
+                Some("yaml" | "yml")
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 /// The workflows, each with its file name.
 fn workflows() -> Vec<(String, Value)> {
-    let repo = meta::repo();
-    let dir = repo.path(".github/workflows");
-    let entries =
-        std::fs::read_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
-    let mut workflows = Vec::new();
-    for entry in entries {
-        let path = entry.unwrap_or_else(|error| panic!("{error}")).path();
-        if path.extension().and_then(|extension| extension.to_str()) != Some("yaml") {
-            continue;
-        }
-        let name = path.to_string_lossy().into_owned();
-        let content =
-            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let workflow = parse(&name, &content);
-        workflows.push((name, workflow));
+    let dir = meta::repo().path(".github/workflows");
+    workflow_files(&dir)
+        .into_iter()
+        .map(|path| {
+            let name = path.to_string_lossy().into_owned();
+            let content =
+                std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let workflow = parse(&name, &content);
+            (name, workflow)
+        })
+        .collect()
+}
+
+/// Both workflow extensions are read, and nothing else.
+#[test]
+fn workflow_discovery_reads_yaml_and_yml() {
+    let scratch = ScratchRepo::new();
+    for name in [
+        ".github/workflows/a.yml",
+        ".github/workflows/b.yaml",
+        ".github/workflows/c.txt",
+        ".github/workflows/README.md",
+    ] {
+        scratch.write(name, "on: push\n");
     }
-    workflows
+    let found: Vec<String> = workflow_files(&scratch.path().join(".github/workflows"))
+        .iter()
+        .filter_map(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .collect();
+    assert_eq!(found, ["a.yml", "b.yaml"]);
 }
 
 /// Only the changes job's script writes `code` or `deps` to a step output, in every workflow.
@@ -1780,8 +1838,9 @@ fn only_the_changes_script_writes_the_decision() {
 }
 
 /// The negative control, on a copy of the real ci.yaml: a step that writes `deps=false` with the
-/// assignment and the redirect on separate lines is refused, once; a name that merely ends in
-/// `code` (`exit_code=`) is not a decision.
+/// assignment and the redirect on separate lines, and one that writes `code=false` through a
+/// here-document, are refused, once each; a name that merely ends in `code` (`exit_code=`) and a
+/// shell variable `code` that never reaches the output are not decisions.
 #[test]
 fn another_step_writing_the_decision_is_refused() {
     let mut workflow = read_yaml(CI_WORKFLOW);
@@ -1789,7 +1848,7 @@ fn another_step_writing_the_decision_is_refused() {
     let steps = workflow["jobs"]["rust"]["steps"]
         .as_array_mut()
         .unwrap_or_else(|| panic!("the rust job has no steps"));
-    let before = steps.len();
+    let grouped = steps.len();
     steps.push(parse(
         "step.yaml",
         "run: |\n  {\n    echo \"deps=false\"\n  } >> \"$GITHUB_OUTPUT\"\n",
@@ -1798,11 +1857,23 @@ fn another_step_writing_the_decision_is_refused() {
         "step.yaml",
         "run: |\n  echo \"exit_code=0\" >> \"$GITHUB_OUTPUT\"\n",
     ));
+    steps.push(parse(
+        "step.yaml",
+        "run: |\n  code=0\n  local deps=1\n  echo \"available=true\" >> \"$GITHUB_OUTPUT\"\n",
+    ));
+    let here_document = steps.len();
+    steps.push(parse(
+        "step.yaml",
+        "run: |\n  cat >> \"$GITHUB_OUTPUT\" <<EOF\n  code=false\n  EOF\n",
+    ));
     assert_eq!(
         decision_writer_problems(CI_WORKFLOW, &workflow),
-        [format!(
-            "{CI_WORKFLOW}: step {before} of rust writes code or deps to GITHUB_OUTPUT"
-        )]
+        [
+            format!("{CI_WORKFLOW}: step {grouped} of rust writes code or deps to GITHUB_OUTPUT"),
+            format!(
+                "{CI_WORKFLOW}: step {here_document} of rust writes code or deps to GITHUB_OUTPUT"
+            ),
+        ]
     );
 }
 
