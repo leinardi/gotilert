@@ -347,11 +347,13 @@ jobs:
   # Every cargo-deny check, advisories included, at the release the release's audit runs: the
   # advisory database needs the network. Only a pull request or a push whose diff changes no input
   # of make rust-deny skips it (deps=false from the changes job); a manual dispatch always runs it,
-  # whatever changes decided, and so does a change whose diff cannot be established. Advisories on
+  # whatever changes decided, and so does a change whose diff cannot be established or a changes
+  # job that failed (!cancelled() replaces the implicit success(), so a failed classifier is a
+  # reason to audit, never to skip; ci-result still fails on it). Advisories on
   # untouched dependencies are the release's audit job's and scheduled-scan's, every week.
   audit:
     needs: changes
-    if: (github.event_name != 'pull_request' && github.event_name != 'push') || needs.changes.outputs.deps != 'false'
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'push') || needs.changes.result != 'success' || needs.changes.outputs.deps != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

@@ -153,10 +153,12 @@ The ones to keep in mind while writing code:
   the raw path or by a token.
 - **The configuration fails closed.** Unknown keys, nulls and invalid values are refused at
   startup (exit 1), every problem reported at once by key and source, never by value.
-- **Only `changes` decides a skip, and it fails closed.** A CI job may be skipped only on an
-  explicit lowercase `false` from `scripts/ci-changes.sh` (ci.yaml's `changes` job): from the
-  checked-out merge commit on a pull request, from `before` to `HEAD` on a push. Only a change to
-  a dependency input or a diff it cannot establish runs `audit` on a push or a pull request, and a
+- **Only `changes` decides a skip, and it fails closed.** Beside the event-based skips
+  (`conventional-commits` and the reviewdog jobs run on pull requests only), a CI job may be
+  skipped only on an explicit lowercase `false` from `scripts/ci-changes.sh` (ci.yaml's `changes`
+  job): from the checked-out merge commit on a pull request, from `before` to `HEAD` on a push.
+  Only a change to a dependency input, a diff it cannot establish or a failed `changes` job runs
+  `audit` on a push or a pull request, and a
   manual dispatch always runs it. A missing output never skips a job; a malformed one (`FALSE`,
   which GitHub's case-insensitive condition reads as `false`) can skip it, but cannot make the skip
   pass: `ci-result`'s jq compares case-sensitively. A path added to its documentation list that
