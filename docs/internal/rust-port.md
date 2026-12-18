@@ -11,7 +11,7 @@ The port builds on the crates shared with swarm-scheduler-exporter, swarm-device
 bitgauge, from [rust-common](https://github.com/leinardi/rust-common), pinned by release tag.
 `make rust-pin-bump TAG=vX.Y.Z` moves the pin and the next line together.
 
-The current pin is v4.1.0. <!-- rust-pin-current -->
+The current pin is v4.2.0. <!-- rust-pin-current -->
 
 ## Decisions
 
