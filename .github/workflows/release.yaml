@@ -334,7 +334,7 @@ jobs:
             dist/${{ env.APP_NAME }}-linux-amd64
             dist/${{ env.APP_NAME }}-linux-arm64
 
-  # The only job that can write. It compiles nothing: no cargo, zig or make.
+  # The only job that can write. It compiles nothing: no cargo, zig or make (meta/tests/release.rs).
   release:
     needs:
       - guard

@@ -300,8 +300,9 @@ request-controlled value is a cardinality finding.
 `meta/tests/` guards claims the code cannot check for itself: the toolchain pins and whole-tree
 hooks (`toolchain.rs`), the Dockerfile's frontend, stages, posture and context (`dockerfiles.rs`),
 no vacuous gate flag (`vacuous_flags.rs`), the CI skips and the release's gate (`ci_gates.rs`), the
-workspace lints and the rust-common pins and boundary. Run the vacuity pass on every one the diff
-touches, or whose input it changes: break the guarded thing once (move a pin, drop the `USER`, add
+release's split between the build and its publisher (`release.rs`), the workspace lints and the
+rust-common pins and boundary. Run the vacuity pass on every one the diff touches, or whose input it
+changes: break the guarded thing once (move a pin, drop the `USER`, add
 `|| true` to a recipe, drop a job from `ci-result`) and see whether the test still fails. A
 check that passes because its file list is empty, its pattern matches nothing or its rule never ran
 is a false pass: a finding. Every rule needs a negative control on an altered copy of the real file;

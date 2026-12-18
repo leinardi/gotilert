@@ -163,9 +163,10 @@ The run has five jobs:
    hands the binaries to the release job as the workflow artifact
    `release-binaries-<version>-<attempt>`, and their sha256s as a job output. The Rust build cache
    is the release's own (`prefix-key: release`), written only by this job.
-5. **`release`**, after `build`, the only job that can write, which compiles nothing. It checks
-   the Dockerfile pins (`check-pinned-bases`, as CI does), sets up the pinned Rust (on a recovery,
-   the one the tag records, through `toolchain-recover`) only to record it, and then
+5. **`release`**, after `build`, the only job that can write, which compiles nothing
+   (`meta/tests/release.rs` refuses a build step in it). It checks the Dockerfile pins
+   (`check-pinned-bases`, as CI does), sets up the pinned Rust (on a recovery, the one the tag
+   records, through `toolchain-recover`) only to record it, and then
    **decides the mode** (`release-mode`) from the Git tag on the remote, the image
    `ghcr.io/leinardi/gotilert:<version>`, the GitHub release and its assets. Only "not
    found" counts as absent: any other lookup error stops the run.
@@ -493,7 +494,10 @@ only by its `build` job, which runs on `main` only; CI's (`shared-key: ci` for t
 `ci-static` for the static release binaries) are saved only on `main`, so no pull request can seed
 a cache the release reads. A cache only speeds the build: the binaries come from `Cargo.lock` and
 the remapped, pinned toolchain either way, and a recovery checks them by sha256 against what was
-published. No image build uses a layer cache. The pre-commit cache is
+published. No image build uses a layer cache. The release job restores no cache at all: any job
+that runs on `main` can write one, the `build` job with its third-party code included, so it turns
+off `cache-image` of `setup-qemu-action` and `cache-binary` of `setup-buildx-action`, which are on
+by default (`meta/tests/release.rs`). The pre-commit cache is
 written only by the warm-up workflow, on `main`.
 
 ## One-time setup
