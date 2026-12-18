@@ -1,10 +1,10 @@
 name: Release gotilert
 
 # One dispatch resolves the version, checks that CI passed on the commit, audits the dependencies,
-# decides the release mode per binary and platform, builds the static binaries once and the image
-# from exactly those binaries (the Dockerfile's prebuilt target), smoke-tests and scans that image,
-# tags, publishes the image and the GitHub release with the binaries, and moves the `latest`
-# pointers.
+# builds the static binaries once in a job that can write nothing and holds no secret, decides the
+# release mode per binary and platform, builds the image from exactly those binaries (the
+# Dockerfile's prebuilt target), smoke-tests and scans that image, tags, publishes the image and the
+# GitHub release with the binaries, and moves the `latest` pointers.
 #
 # The order of the release job is deliberate: everything that can fail does so before the tag
 # exists, because tags in this repository are immutable ("Immutable tags" ruleset: no update, no
@@ -205,9 +205,10 @@ jobs:
 
   # The time-sensitive check: advisories are published every day, so the dependency graph CI passed
   # is checked again now (advisories, licences, bans and sources). It needs nothing and starts with
-  # guard, so it runs alongside guard, ci-green and the release job's build rather than before them;
-  # the release job waits for it to pass before its first step that publishes anything. Pinning
-  # cargo-deny does not pin what it knows: the advisory database is fetched at run time.
+  # guard, so it runs alongside guard, ci-green and the build job rather than before them; the
+  # release job waits for it to pass before its last look at the remote tags, ahead of its first step
+  # that publishes anything. Pinning cargo-deny does not pin what it knows: the advisory database is
+  # fetched at run time.
   audit:
     needs: dependabot
     # A dispatch skips the dependabot job; always() keeps this job from being skipped with it.
@@ -233,11 +234,12 @@ jobs:
       - name: Check the Rust dependencies with cargo-deny
         run: make rust-deny
 
-  # The release binaries, in a job of their own: the build runs the dependencies' build scripts and
-  # procedural macros, so it runs with the workflow's read-only token, outside the release
-  # environment, with no OIDC token and no registry login. It builds every shipped platform, with
-  # the toolchain the tag records on a recovery (as the release job records it), and the release
-  # job takes the platforms release-mode asks to rebuild from its artifact.
+  # The release binaries, in a job of their own: a build runs the dependencies' build scripts and
+  # procedural macros, code this repository does not review, so it runs with a token that can only
+  # read the contents, outside the release environment, with no OIDC token, no secret and no registry
+  # login. It builds every shipped platform, since only the release job decides which of them a
+  # recovery still needs, and with the toolchain the tag records on a recovery. The sha256 of each
+  # binary travels as a job output, apart from the artifact, and the release job checks it.
   build:
     needs:
       - guard
@@ -246,6 +248,13 @@ jobs:
     if: ${{ !cancelled() && needs.guard.result == 'success' && needs.ci-green.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      # The attempt that built them, which names the artifact. A re-run that keeps this job's result
+      # keeps its outputs too, so the release job finds the artifact of the build it was given.
+      attempt: ${{ github.run_attempt }}
+      sha256sums: ${{ steps.digests.outputs.sha256sums }}
     env:
       # What dtolnay/rust-toolchain exported to every later step of the job.
       CARGO_INCREMENTAL: "0"
@@ -296,34 +305,48 @@ jobs:
           BUILD_DATE: ${{ needs.guard.outputs.build_date }}
         run: make rust-release-binaries GIT_VERSION="$TAG" GIT_COMMIT="$SHORT_SHA" BUILD_DATE="$BUILD_DATE"
 
-      # overwrite: "Re-run all jobs" builds again in the same run, under the same name.
+      - name: Record the sha256 of each binary
+        id: digests
+        run: |
+          set -euo pipefail
+          ASSETS=()
+          for platform in ${PLATFORMS//,/ }; do
+            ASSETS+=("$APP_NAME-${platform//\//-}")
+          done
+          # Its own assignment, so a missing binary stops the step under set -e.
+          SUMS=$(cd dist && sha256sum "${ASSETS[@]}")
+          echo "$SUMS"
+          {
+            echo "sha256sums<<EOF"
+            echo "$SUMS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # The run attempt is part of the name: "Re-run all jobs" builds again inside the same workflow
+      # run, where an earlier attempt's artifact is still there, so a name without it could hand the
+      # release job the binaries of another build.
       - name: Upload the built binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-binaries-${{ needs.guard.outputs.tag }}
-          overwrite: true
+          name: release-binaries-${{ needs.guard.outputs.tag }}-${{ github.run_attempt }}
           if-no-files-found: error
           path: |
             dist/${{ env.APP_NAME }}-linux-amd64
             dist/${{ env.APP_NAME }}-linux-arm64
 
+  # The only job that can write. It compiles nothing: no cargo, zig or make.
   release:
     needs:
       - guard
       - ci-green
       - build
-    # Explicit for the same reason as ci-green's. A failed build does not stop a recovery that
-    # rebuilds nothing (the published image and assets hold every binary); a run that needs a
-    # rebuilt binary stops at the download instead.
-    if: >-
-      ${{ !cancelled() && needs.guard.result == 'success' && needs.ci-green.result == 'success'
-      && (needs.build.result == 'success' || needs.build.result == 'failure') }}
+    # Explicit for the same reason as ci-green's. It names no result of the build job: a recovery
+    # that rebuilds nothing takes every binary from what is published, so a build that failed, timed
+    # out or was skipped must not stop it. A run that does need a built binary stops at "Assemble the
+    # release binaries" instead, before anything is published.
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.ci-green.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      # What dtolnay/rust-toolchain exported to every later step of the job.
-      CARGO_INCREMENTAL: "0"
-      CARGO_TERM_COLOR: always
     # Managed in gh-leinardi-iac: only `main` may deploy to it, with no required reviewers
     # (docs/internal/release.md).
     environment: release
@@ -383,22 +406,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The pinned toolchain, not a floating "stable": rust-toolchain.toml names the release, the
-      # components and the musl targets.
+      # Nothing is compiled here. The toolchain is set up as the build job sets it up, only for the
+      # tag's annotation to record it and release-mode to check an existing tag against it, whether
+      # or not the build job succeeded.
       - name: Set up Rust
         run: rustup toolchain install --no-self-update
 
-      # A recovery rebuilds with the toolchain the tag records, and fails closed when it cannot
-      # switch to it, so a rebuilt binary is byte-identical to one the first attempt published. A
-      # fresh release has no tag yet, and this is a no-op.
+      # As in the build job: the toolchain the tag records on a recovery, a no-op on a fresh release.
       - name: Recover the recorded toolchain
         uses: leinardi/gh-composite-actions/toolchain-recover@653088eb158889f64905968d2a1a11d42436d5f4 # v1.6.0
         with:
           toolchains: rust
-          rust-targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
           tag: ${{ needs.guard.outputs.recovery == 'true' && needs.guard.outputs.tag || '' }}
 
-      # The toolchain this run builds with, as the tag annotation records it. release-mode checks
+      # The toolchain the build job builds with, as the tag annotation records it. release-mode checks
       # that an existing tag records exactly this.
       - name: Record the toolchain
         id: toolchains
@@ -468,43 +489,49 @@ jobs:
           printf '%s %s\n\n%s\n' "$APP_NAME" "$TAG" "$TOOLCHAINS" > "$RUNNER_TEMP/tag-message.txt"
           git tag -a "$TAG" -F "$RUNNER_TEMP/tag-message.txt"
 
-      # The platforms release-mode asks to rebuild come from the build job's artifact.
-      # Only from a build that succeeded in this attempt: "Re-run all jobs" keeps the run, and with
-      # it an earlier attempt's artifact of the same name, which a failed rebuild must not publish.
-      # Skipped, a rebuild finds no binary and stops before anything is published.
+      # The platforms release-mode asks to rebuild come from the build job, and only from one that
+      # succeeded, by the attempt that ran it: an earlier attempt's artifact is never taken for the
+      # result of a build that failed in this one.
       - name: Download the built binaries
         if: steps.mode.outputs.rebuild != '' && needs.build.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-binaries-${{ needs.guard.outputs.tag }}
+          name: release-binaries-${{ needs.guard.outputs.tag }}-${{ needs.build.outputs.attempt }}
           path: ${{ runner.temp }}/built
 
-      # The platforms nothing is published for, from the build job (CI's make target,
-      # rust-release-binaries: static musl binaries, cross-compiled by cargo-zigbuild, the build paths
-      # remapped, the stamps from the commit). Then the published binaries release-mode verified and
-      # fetched are laid over them, so the published bytes win, and checksums.txt is written over the
-      # final set.
-      - name: Build and assemble the release binaries
+      # The platforms nothing is published for, from the build job, each checked against the sha256
+      # that job recorded. Then the published binaries release-mode verified and fetched are laid
+      # over them, so the published bytes win, and checksums.txt is written over the final set.
+      - name: Assemble the release binaries
         env:
           REBUILD: ${{ steps.mode.outputs.rebuild }}
           PLAN: ${{ steps.mode.outputs.plan-file }}
           CHECKSUMS: ${{ steps.mode.outputs.checksums }}
+          BUILD_RESULT: ${{ needs.build.result }}
           BUILT: ${{ runner.temp }}/built
+          BUILT_SHA256SUMS: ${{ needs.build.outputs.sha256sums }}
         run: |
           set -euo pipefail
-          PLATFORMS_TO_BUILD=()
+          mkdir -p dist
           for entry in $REBUILD; do
             if [[ "$entry" != "$APP_NAME@"* ]]; then
               echo "release-mode asks to rebuild '$entry', which is not $APP_NAME." >&2
               exit 1
             fi
-            PLATFORMS_TO_BUILD+=("${entry#"$APP_NAME@"}")
-          done
-          mkdir -p dist
-          for platform in "${PLATFORMS_TO_BUILD[@]}"; do
+            platform="${entry#"$APP_NAME@"}"
             asset="$APP_NAME-${platform//\//-}"
+            if [ "$BUILD_RESULT" != "success" ]; then
+              echo "$asset is not published and must come from the build job, which ended '$BUILD_RESULT'. This run published nothing: fix the build and use \"Re-run all jobs\" - docs/internal/release.md." >&2
+              exit 1
+            fi
+            WANT=$(awk -v n="$asset" '$2 == n {print $1}' <<<"$BUILT_SHA256SUMS")
+            GOT=$(sha256sum < "$BUILT/$asset" | cut -d' ' -f1)
+            if [ -z "$WANT" ] || [ "$GOT" != "$WANT" ]; then
+              echo "The downloaded $asset ($GOT) is not the one the build job recorded (${WANT:-none}). This run published nothing." >&2
+              exit 1
+            fi
             cp "$BUILT/$asset" "dist/$asset"
-            echo "$asset: the built binary ($(sha256sum < "dist/$asset" | cut -d' ' -f1))"
+            echo "$asset: the built binary ($GOT)"
           done
           # Read into a variable first: a failure inside a process substitution would be
           # swallowed, and an empty list would read as "nothing published".
@@ -514,19 +541,19 @@ jobs:
             cp "$file" "dist/$asset"
             echo "$asset: the published binary ($(sha256sum < "dist/$asset" | cut -d' ' -f1))"
           done <<<"$FETCHED"
+          ASSETS=()
           for platform in ${PLATFORMS//,/ }; do
             asset="$APP_NAME-${platform//\//-}"
             if [ ! -f "dist/$asset" ]; then
               echo "dist/$asset was neither rebuilt nor fetched." >&2
               exit 1
             fi
+            # An artifact and a release asset both lose the executable bit a build sets.
+            chmod 0755 "dist/$asset"
+            ASSETS+=("$asset")
           done
           # sha256sum directly, in PLATFORMS order (make-common's order), not make: the Makefile
           # fetches make-common's bootstrap, code this job holds no reason to run.
-          ASSETS=()
-          for platform in ${PLATFORMS//,/ }; do
-            ASSETS+=("$APP_NAME-${platform//\//-}")
-          done
           (cd dist && sha256sum "${ASSETS[@]}" >checksums.txt)
           if [ "$CHECKSUMS" = "verify" ]; then
             PUBLISHED="$(dirname "$PLAN")/published-checksums.txt"
@@ -754,11 +781,12 @@ jobs:
           image: ${{ env.LOCAL_IMAGE }}@${{ steps.platform.outputs.arm64 }}
           platform: linux/arm64
 
-      # The audit runs alongside this job rather than before it, so the build does not wait for
-      # the advisories; nothing is published until it has passed in this run attempt (an earlier
-      # attempt's pass never counts, so a recovery uses "Re-run all jobs" - docs/internal/release.md).
-      # A dry run waits for it too, so it reports the audit a real run would face. It comes before the
-      # tag gate, so the remote's tags are read after the wait, right before the point of no return.
+      # The audit runs alongside the build rather than before it, so the build does not wait for the
+      # advisories; nothing is published until it has passed in this run attempt (an earlier
+      # attempt's pass never counts, so a recovery uses "Re-run all jobs" -
+      # docs/internal/release.md). A dry run waits for it too, so it reports the audit a real run
+      # would face. It comes before the tag gate, so the remote's tags are read after the wait, right
+      # before the point of no return.
       - name: Require the audit to have passed
         uses: leinardi/gh-composite-actions/require-job-success@653088eb158889f64905968d2a1a11d42436d5f4 # v1.6.0
         with:
