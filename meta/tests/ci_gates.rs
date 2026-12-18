@@ -417,8 +417,8 @@ fn a_weakened_release_gate_is_refused() {
     let uses = "      - name: Require CI green on this commit\n";
     let events = "accepted-events: push\n";
     let job = "    timeout-minutes: 70\n";
-    // With the term after it, which only the publisher's condition has.
-    let success = " && needs.ci-green.result == 'success'\n      && (needs.build.";
+    // With the comment line before it: the build job's condition is the same.
+    let success = "published.\n    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.ci-green.result == 'success' }}";
     let events_problem = Some("ci-green's gate does not accept only a push to main");
     let failure_problem = Some("ci-green's gate may fail without failing the run");
     let publisher_problem = Some("release does not require needs.ci-green.result == 'success'");
@@ -477,10 +477,14 @@ fn a_weakened_release_gate_is_refused() {
             "      - build\n",
             Some("release does not need ci-green"),
         ),
-        (success, " && (needs.build.", publisher_problem),
         (
             success,
-            " && needs.ci-green.result == 'success' || github.event_name == 'push' && (needs.build.",
+            "published.\n    if: ${{ !cancelled() && needs.guard.result == 'success' }}",
+            publisher_problem,
+        ),
+        (
+            success,
+            "published.\n    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.ci-green.result == 'success' || github.event_name == 'push' }}",
             publisher_problem,
         ),
         (

@@ -88,8 +88,9 @@ Two workspace members, listed explicitly in the root `Cargo.toml`, both under th
   repo-meta's checks with this repository's parameters: the toolchain pins and the whole-tree
   hooks (`toolchain.rs`), the Dockerfile's frontend, stages, posture and build context
   (`dockerfiles.rs`), no gate flag that passes on nothing (`vacuous_flags.rs`), which CI jobs a
-  change may skip and the release's gate on CI (`ci_gates.rs`), the workspace lints, the
-  rust-common pins and boundary.
+  change may skip and the release's gate on CI (`ci_gates.rs`), the release's split between the
+  build and the one job that publishes (`release.rs`), the workspace lints, the rust-common pins
+  and boundary.
 - `deployments/docker/` — the Dockerfile (`dhi.io` bases pinned by tag, deliberately not by
   digest: dhi.io rebuilds its tags too often; the `# syntax` frontend by digest; two targets on one
   `base` stage: `runtime`, the default, whose build stage cross-compiles a static musl binary with

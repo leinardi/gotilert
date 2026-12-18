@@ -152,19 +152,21 @@ The run has five jobs:
    ([What CI proves](#what-ci-proves)).
 3. **`audit`**, alongside the two: `cargo deny check` (advisories, licences, bans and sources), the
    one time-sensitive check of the code, since advisories are published every day. It needs nothing
-   and nothing needs it, so it runs while the release job builds and costs the release almost no
+   and nothing needs it, so it runs while the `build` job builds and costs the release almost no
    time: the release job waits for it (`require-job-success`) only right before its last look at
    the remote tags, ahead of its first step that publishes anything, and stops unless it passed.
 4. **`build`**, after `ci-green`: the release binaries for every shipped platform, with
    `make rust-release-binaries`, the make target CI builds them with, and the pinned Rust (on a
-   recovery, the one the tag records). The build runs the dependencies' build scripts and
-   procedural macros, so it holds only the workflow's read-only token: no write permission, no
-   OIDC token, no registry login and not the `release` environment. It hands the binaries to the
-   release job as an artifact. The Rust build cache is the release's own (`prefix-key: release`),
-   written only by this workflow.
-5. **`release`**, after `build`, which checks the Dockerfile pins (`check-pinned-bases`, as CI
-   does), sets up the pinned Rust (on a recovery, the one the tag records, through
-   `toolchain-recover`), and then
+   recovery, the one the tag records). A build runs the dependencies' build scripts and procedural
+   macros, so this job can only read the contents (`permissions: contents: read`): no write
+   permission, no OIDC token, no secret, no registry login and not the `release` environment. It
+   hands the binaries to the release job as the workflow artifact
+   `release-binaries-<version>-<attempt>`, and their sha256s as a job output. The Rust build cache
+   is the release's own (`prefix-key: release`), written only by this job.
+5. **`release`**, after `build`, the only job that can write, which compiles nothing
+   (`meta/tests/release.rs` refuses a build step in it). It checks the Dockerfile pins
+   (`check-pinned-bases`, as CI does), sets up the pinned Rust (on a recovery, the one the tag
+   records, through `toolchain-recover`) only to record it, and then
    **decides the mode** (`release-mode`) from the Git tag on the remote, the image
    `ghcr.io/leinardi/gotilert:<version>`, the GitHub release and its assets. Only "not
    found" counts as absent: any other lookup error stops the run.
@@ -184,7 +186,8 @@ The run has five jobs:
 
 A **fresh** release then runs:
 
-1. **Take the binaries the `build` job built once.** `checksums.txt` is written over both
+1. **Take the binaries the `build` job built once.** Each must have the sha256 that job recorded.
+   `checksums.txt` is written over both
    (with `sha256sum`, as `make rust-release-checksums` would; the publisher runs no make).
 2. Start a registry inside the job (`registry:3.1.2`, pinned by digest).
 3. **Build the image once**, the Dockerfile's `prebuilt` target, for both platforms, with those
@@ -350,7 +353,8 @@ existing tag:
   all jobs", not "Re-run failed jobs", unless `audit` itself failed: the release job accepts only an
   `audit` of its own attempt (`require-job-success` never trusts an earlier attempt's pass), and
   "Re-run failed jobs" does not re-run an `audit` that passed, so the release would wait for it until
-  the step times out.
+  the step times out. After a failed `audit`, "Re-run failed jobs" keeps the `build` job that
+  passed, and the release job takes the artifact of the attempt that built it.
 - **A fresh dispatch with the same version, given explicitly**, while `main` still points at the
   tagged commit.
 
@@ -364,10 +368,17 @@ and the image signed by it too, or the run stops.
 | Image and asset | the image | they must be the same bytes, or the run stops |
 | Image only | the image | it is extracted, attested and uploaded as the asset |
 | Asset only | the asset | it is downloaded and verified, and the image is built with it |
-| Neither | a rebuild | it is built now, with the recorded toolchain |
+| Neither | a rebuild | the `build` job's, built in this run with the recorded toolchain |
+
+The `build` job runs before that decision, so it builds every platform in every run, and the release
+job takes only the binaries that are published nowhere: a published one always wins over the one
+just built. A recovery that rebuilds nothing therefore finishes even when the `build` job failed,
+timed out or was skipped. One that needs a built binary stops instead, before anything is published,
+and never falls back to an earlier attempt's artifact.
 
 - **Recovery, reuse**, when `:<version>` exists and is attested and signed by this workflow for this
-  commit: nothing is built; missing assets are extracted from the image. The image is scanned, and
+  commit: no image is built and no binary of the `build` job is used; missing assets are extracted
+  from the image. The image is scanned, and
   findings are reported as warnings: it is already published and immutable.
 - **Recovery, publish**, when the tag exists and `:<version>` does not: the image is built from the
   published binaries where there are any and rebuilt ones for the other platform, then checked
@@ -380,12 +391,13 @@ platform without changing its digest. A tag made before the toolchain was record
 annotation cannot be recovered either (`toolchain-recover` and `release-mode` fail closed on it);
 every release since this workflow records it.
 
-The workflow artifacts carry the run attempt in their names (`binaries-<version>-<attempt>`,
-`dry-run-<version>-<attempt>`), because a re-run stays inside the same workflow run and
-`upload-artifact` refuses to overwrite the first attempt's upload. There is no cleanup step and the
-tag is never deleted. If the release is wrong rather than incomplete (the wrong commit, a bad
-build), the answer is a new version, not a moved tag. The stop rows of the table are for a human:
-find out where the image, the asset or the release came from, and release a higher version.
+The workflow artifacts carry the run attempt in their names (`release-binaries-<version>-<attempt>`,
+`binaries-<version>-<attempt>`, `dry-run-<version>-<attempt>`), because a re-run stays inside the
+same workflow run and `upload-artifact` refuses to overwrite the first attempt's upload. There is no
+cleanup step and the tag is never deleted. If the release is wrong rather than incomplete (the wrong
+commit, a bad build), the answer is a new version, not a moved tag. The stop rows of the table are
+for a human: find out where the image, the asset or the release came from, and release a higher
+version.
 
 ## Recovery guarantees
 
@@ -471,17 +483,21 @@ COPYs the binaries, so `dhi.io/rust` is not part of a release at all.
 **Workflow tokens are read-only by default.** Each workflow sets `permissions: contents: read` at
 the top; only the release job adds `contents: write`, `packages: write`, `id-token: write`,
 `attestations: write` and `actions: read` (to read the `audit` job), in the `release` environment,
+and no build runs there: the `build` job compiles the binaries with `contents: read` alone.
 `ci-green` adds `actions: read`, and the
 reviewdog jobs in `ci.yaml` add `pull-requests: write` to post their review. The warm-up's
 calling job adds `actions: write`, so the reusable workflow's prune job can delete the older
 pre-commit caches of its ref.
 
 **Caches.** The release's Rust build cache is its own (`prefix-key: release`), restored and saved
-only by this workflow, which runs on `main` only; CI's (`shared-key: ci` for the rust job,
+only by its `build` job, which runs on `main` only; CI's (`shared-key: ci` for the rust job,
 `ci-static` for the static release binaries) are saved only on `main`, so no pull request can seed
 a cache the release reads. A cache only speeds the build: the binaries come from `Cargo.lock` and
 the remapped, pinned toolchain either way, and a recovery checks them by sha256 against what was
-published. No image build uses a layer cache. The pre-commit cache is
+published. No image build uses a layer cache. The release job restores no cache at all: any job
+that runs on `main` can write one, the `build` job with its third-party code included, so it turns
+off `cache-image` of `setup-qemu-action` and `cache-binary` of `setup-buildx-action`, which are on
+by default (`meta/tests/release.rs`). The pre-commit cache is
 written only by the warm-up workflow, on `main`.
 
 ## One-time setup
