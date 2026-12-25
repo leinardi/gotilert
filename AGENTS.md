@@ -25,7 +25,7 @@ make rust-run             # run the gateway with ARGS (default: --config example
 make rust-deny            # cargo-deny: advisories, licences, bans and sources (network required)
 make audit-deps           # cargo-deny advisories only (network required)
 make rust-deny-offline    # cargo-deny: licences, bans and sources, offline (after cargo fetch --locked)
-make check                # pre-commit on all files: the authoritative local gate, the same as CI's pre-commit-all
+make check                # pre-commit on all files: the local gate; CI spreads its hooks over pre-commit-all, rust and audit
 make check-stage          # pre-commit on the staging area only
 make rust-release-dist    # the static musl release binaries and dist/checksums.txt (pinned zig and cargo-zigbuild)
 make image-build-test     # the prebuilt image from dist/, then scripts/image-test.sh on it (needs a dhi.io login)
@@ -171,7 +171,9 @@ The ones to keep in mind while writing code:
   must be one no build, test or image job reads, and a new top-level file needs a rule.
 - **The clock is injected; nothing is spawned or written.** `clippy.toml` bans the wall-clock
   reads, `Command::new` and file writes; a test that needs one carries an
-  `#[expect(clippy::disallowed_methods, reason = "...")]`.
+  `#[expect(clippy::disallowed_methods, reason = "...")]`. One read passes clippy and is just as
+  wrong: `jiff::ZonedDateTime::now`, which the ban names by a type jiff does not have
+  (`jiff::Zoned`).
 
 ## Conventions worth knowing
 

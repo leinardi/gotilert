@@ -84,8 +84,8 @@ Clients built for Gotify talk to this server.
   `GET /metrics` (`HEAD` too on the three probes). Another method on a route is a 405 with `Allow`
   (`GotifyError::method_not_allowed`), any other path a 404 (`GotifyError::not_found`).
 - Every error is Gotify's body (`src/server/error.rs`): `{"error": <reason phrase>, "errorCode":
-  <status>, "errorDescription": ...}`. A description never holds a token or anything the
-  upstream sent.
+  <status>, "errorDescription": ...}`, except the 503 of `/readyz`, which is plain text with the
+  reason. Neither ever holds a token or anything the upstream sent.
 - The success answer is `Accepted` (`src/server/message.rs`): `id`, `appid` (FNV-1a 32-bit of the
   app name, `app_id`), `message`, `title` and `extras` (both omitted when empty), `priority`,
   `date` (RFC 3339 UTC, from the injected clock).
@@ -93,8 +93,9 @@ Clients built for Gotify talk to this server.
   read as a form, anything else a 400. JSON fields are case-sensitive and typed, unknown fields
   ignored; a form field's first value counts; `message` is required after trimming; `priority`
   defaults to `DEFAULT_PRIORITY` (5) and must be a whole number from 0.
-- Status codes: 200, 400, 403, 404, 405, 408, 413, 502 (failed forward), 500 (answer not
-  encodable). Any of this changes only deliberately, with the README and `docs/migration.md`.
+- Status codes: 200, 400, 403, 404, 405, 408, 413, 502 (failed forward), 503 (`/readyz`), 500
+  (answer not encodable). Any of this changes only deliberately, with the README and
+  `docs/migration.md`.
 
 ### One message, one alert
 
@@ -214,14 +215,15 @@ request-controlled value is a cardinality finding.
   probes `/healthz` on the loopback of its family under `HEALTHCHECK_TIMEOUT` (3 s) with no proxy,
   redirect or kept connection, reads at most `HEALTHCHECK_REASON_LIMIT` of a failing body, and exits
   0 only on a 200.
-- `clippy.toml` bans the wall-clock reads (`jiff::Timestamp::now`, `jiff::Zoned::now`,
-  `SystemTime::now`, `std::time::Instant::now`: time comes from the injected `clock::Clock`;
-  `tokio::time::Instant` follows the paused clock and is allowed), `Command::new` (std and tokio:
-  the gateway spawns nothing) and every file write (`std::fs::write`, `File::create`,
-  `OpenOptions::open`, `create_dir*`, `remove_*`, `rename`). The root `Cargo.toml`'s
-  `[workspace.lints]` forbids `unsafe_code` and denies `allow_attributes` (only
-  `#[expect(lint, reason = "...")]` silences a lint), `unwrap_used`/`expect_used` (allowed in tests
-  by `clippy.toml`), `print_stdout`/`print_stderr`, `wildcard_enum_match_arm` and
+- `clippy.toml` bans the wall-clock reads (`jiff::Timestamp::now`, `SystemTime::now`,
+  `std::time::Instant::now`: time comes from the injected `clock::Clock`; `tokio::time::Instant`
+  follows the paused clock and is allowed). `jiff::ZonedDateTime::now` is a finding too, though
+  clippy lets it pass: the ban names `jiff::Zoned`, a type jiff does not have. It also bans
+  `Command::new` (std and tokio: the gateway spawns nothing) and every file write
+  (`std::fs::write`, `File::create`, `OpenOptions::open`, `create_dir*`, `remove_*`, `rename`).
+  The root `Cargo.toml`'s `[workspace.lints]` forbids `unsafe_code` and denies `allow_attributes`
+  (only `#[expect(lint, reason = "...")]` silences a lint), `unwrap_used`/`expect_used` (allowed in
+  tests by `clippy.toml`), `print_stdout`/`print_stderr`, `wildcard_enum_match_arm` and
   `disallowed_methods`; every member opts in with `[lints] workspace = true`
   (`meta/tests/workspace_lints.rs`). An `#[expect(clippy::disallowed_methods)]` under `src/`
   outside a test module, a removed ban, or a weakened lint is a finding.
@@ -250,10 +252,11 @@ request-controlled value is a cardinality finding.
 `docs/internal/release.md` is the contract; `.github/workflows/release.yaml` implements it.
 
 - `guard` refuses any ref but `refs/heads/main` (failing, not skipping) and resolves the version,
-  which must be strict `vMAJOR.MINOR.PATCH` and higher than every release. `ci-green`
-  (`require-ci-green`) needs the `ci-result` of `ci.yaml`'s push run on this exact commit. `audit`
-  (`cargo deny check`) runs alongside, and the release job waits for this attempt's `audit`
-  (`require-job-success`) before its first publishing step.
+  which must be strict `vMAJOR.MINOR.PATCH` and higher than every release, unless it is the tag on
+  `HEAD` that the run recovers. `ci-green` (`require-ci-green`) needs the `ci-result` of
+  `ci.yaml`'s push run on this exact commit. `audit` (`cargo deny check`) runs alongside, and the
+  release job waits for this attempt's `audit` (`require-job-success`) before its first publishing
+  step.
 - `release-mode` decides fresh, recovery or stop from the remote tag, the GHCR image, the release
   and its assets; only "not found" counts as absent. The binaries are built once
   (`make rust-release-binaries`); the image is built once from the `prebuilt` target with
