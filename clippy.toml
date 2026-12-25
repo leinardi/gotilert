@@ -13,7 +13,7 @@ disallowed-methods = [
     # drive it with tokio's paused clock. tokio::time::Instant::now stays allowed: it follows the
     # paused clock.
     { path = "jiff::Timestamp::now", reason = "read the time from the injected Clock", allow-invalid = true },
-    { path = "jiff::Zoned::now", reason = "read the time from the injected Clock", allow-invalid = true },
+    { path = "jiff::ZonedDateTime::now", reason = "read the time from the injected Clock", allow-invalid = true },
     { path = "std::time::SystemTime::now", reason = "read the time from the injected Clock" },
     { path = "std::time::Instant::now", reason = "read the time from the injected Clock" },
     # No child process: the gateway spawns nothing; a test that runs a program says why.

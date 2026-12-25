@@ -219,8 +219,7 @@ request-controlled value is a cardinality finding.
   `tokio::time::Instant` follows the paused clock and is allowed), child processes and file writes,
   and the root `Cargo.toml`'s `[workspace.lints]` holds the denied lints. An
   `#[expect(clippy::disallowed_methods)]` under `src/` outside a test module, a removed ban, or a
-  weakened lint is a finding. So is `jiff::ZonedDateTime::now`, though clippy lets it pass: the ban
-  names `jiff::Zoned`, a type jiff does not have.
+  weakened lint is a finding.
 
 ### Release, CI and the image
 

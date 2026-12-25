@@ -161,9 +161,7 @@ while writing code:
   rule must be one no build, test or image job reads.
 - **The clock is injected; nothing is spawned or written.** `clippy.toml` bans the wall-clock
   reads, `Command::new` and file writes; a test that needs one carries an
-  `#[expect(clippy::disallowed_methods, reason = "...")]`. One read passes clippy and is just as
-  wrong: `jiff::ZonedDateTime::now`, which the ban names by a type jiff does not have
-  (`jiff::Zoned`).
+  `#[expect(clippy::disallowed_methods, reason = "...")]`.
 
 ## Conventions worth knowing
 
