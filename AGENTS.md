@@ -197,7 +197,7 @@ Run before considering an edit done. `make check` applies to every row.
 | `.github/ci-changes.rules` | `cargo test -p meta --test ci_gates`; keep the skip invariant above and `docs/internal/release.md#required-checks` true |
 | `scripts/hooks/rustfmt-on-edit.sh` | shellcheck (in `make check`); run it once by editing a `.rs` file in Claude Code |
 | `meta/**` | `cargo test -p meta`; break the guarded thing once and see the test fail |
-| `**/*.md` | `pre-commit run lychee --all-files` and `pre-commit run markdownlint-cli2 --files <file>`; prose wraps at 100 columns |
+| `**/*.md` | `pre-commit run markdownlint-cli2 --all-files` (relative links and fragments, prose wrapped at 100 columns; without `--all-files`, pre-commit hides unstaged edits from the hook) |
 
 ## Project skills
 

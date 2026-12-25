@@ -990,7 +990,7 @@ fn trivy_pins_are_recognized() {
 const PRE_COMMIT_CONFIG: &str = ".pre-commit-config.yaml";
 /// The hooks that read the whole repository rather than the files a commit stages, so a commit
 /// that touches none of their files must still run them.
-const WHOLE_TREE_HOOKS: &[&str] = &["check-license-headers", "lychee"];
+const WHOLE_TREE_HOOKS: &[&str] = &["check-license-headers", "markdownlint-cli2"];
 
 /// What is wrong with the whole-tree hooks of the pre-commit configuration `content`: each is
 /// defined once, always runs, takes no file list, and is pinned to the pre-commit stage, since

@@ -8,8 +8,7 @@
   installs both the `pre-commit` and the `commit-msg` hooks, so commit messages are checked when you
   commit, not when the release runs.
 - pre-commit builds the Dockerfile linter,
-  [droast](https://github.com/immanuwell/dockerfile-roast), and the link checker,
-  [lychee](https://github.com/lycheeverse/lychee), from source with that toolchain.
+  [droast](https://github.com/immanuwell/dockerfile-roast), from source with that toolchain.
 - [ShellCheck](https://github.com/koalaman/shellcheck) on PATH, at the release CI's
   `setup-shellcheck` steps pin (`.github/workflows/ci.yaml`): droast's required ShellCheck bridge
   runs it.
@@ -36,7 +35,7 @@ need a `docker login dhi.io` first, with a Docker account that has access to the
 ## Linting
 
 ```bash
-make check         # the full pre-commit suite on every file (clippy, droast, markdownlint, lychee, shellcheck, ...)
+make check         # the full pre-commit suite on every file (clippy, droast, markdownlint, shellcheck, ...)
 make check-stage   # the same, on the staged files only
 ```
 

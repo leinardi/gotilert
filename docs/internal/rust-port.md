@@ -36,8 +36,8 @@ reproduced for its own sake, and every user-facing difference is listed in the m
   attempt. Nothing the upstream sends reaches the logs.
 - **Tooling**: swarm-scheduler-exporter's workspace, make-common's `rust.mk`, the cargo
   pre-commit hooks and the `meta` crate. Dropped with the Go code: the suppression ratchet
-  (`#[expect(lint, reason)]` with `allow_attributes` denied replaces it), `test/docs` (lychee
-  replaces it), the local `setup-*` actions and the `go-style-guide` skill.
+  (`#[expect(lint, reason)]` with `allow_attributes` denied replaces it), `test/docs` (the
+  `markdownlint-cli2` hook checks the links), the local `setup-*` actions and the `go-style-guide` skill.
 
 ## Test mapping
 
