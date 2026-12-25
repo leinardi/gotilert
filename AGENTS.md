@@ -134,8 +134,9 @@ pin and the line in `docs/internal/rust-port.md`, and checks that only rust-comm
 
 ## Invariants
 
-The full list, with what counts as a finding, is in `.agents/skills/adversarial-review/SKILL.md`.
-The ones to keep in mind while writing code:
+The full list, with what counts as a finding, is in `.agents/skills/adversarial-review/SKILL.md`, and
+for the release, CI and the image in its `references/release-and-image.md`. The ones to keep in mind
+while writing code:
 
 - **Every `/message` is authenticated.** A missing or unknown token is rejected before the body is
   read, parsed or forwarded; tokens are secrets and never logged, nor is any configuration value

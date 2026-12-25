@@ -215,102 +215,41 @@ request-controlled value is a cardinality finding.
   probes `/healthz` on the loopback of its family under `HEALTHCHECK_TIMEOUT` (3 s) with no proxy,
   redirect or kept connection, reads at most `HEALTHCHECK_REASON_LIMIT` of a failing body, and exits
   0 only on a 200.
-- `clippy.toml` bans the wall-clock reads (`jiff::Timestamp::now`, `SystemTime::now`,
-  `std::time::Instant::now`: time comes from the injected `clock::Clock`; `tokio::time::Instant`
-  follows the paused clock and is allowed). `jiff::ZonedDateTime::now` is a finding too, though
-  clippy lets it pass: the ban names `jiff::Zoned`, a type jiff does not have. It also bans
-  `Command::new` (std and tokio: the gateway spawns nothing) and every file write
-  (`std::fs::write`, `File::create`, `OpenOptions::open`, `create_dir*`, `remove_*`, `rename`).
-  The root `Cargo.toml`'s `[workspace.lints]` forbids `unsafe_code` and denies `allow_attributes`
-  (only `#[expect(lint, reason = "...")]` silences a lint), `unwrap_used`/`expect_used` (allowed in
-  tests by `clippy.toml`), `print_stdout`/`print_stderr`, `wildcard_enum_match_arm` and
-  `disallowed_methods`; every member opts in with `[lints] workspace = true`
-  (`meta/tests/workspace_lints.rs`). An `#[expect(clippy::disallowed_methods)]` under `src/`
-  outside a test module, a removed ban, or a weakened lint is a finding.
+- `clippy.toml` bans the wall-clock reads (time comes from the injected `clock::Clock`;
+  `tokio::time::Instant` follows the paused clock and is allowed), child processes and file writes,
+  and the root `Cargo.toml`'s `[workspace.lints]` holds the denied lints. An
+  `#[expect(clippy::disallowed_methods)]` under `src/` outside a test module, a removed ban, or a
+  weakened lint is a finding. So is `jiff::ZonedDateTime::now`, though clippy lets it pass: the ban
+  names `jiff::Zoned`, a type jiff does not have.
 
-### The image
+### Release, CI and the image
 
-`deployments/docker/Dockerfile` has five stages, guarded by `meta/tests/dockerfiles.rs` (`STAGES`):
+When the diff touches `.github/`, `deployments/`, `scripts/`, `meta/`, the `Makefile`, `.mk/`,
+`rust-toolchain.toml`, `droast.toml`, `.pre-commit-config.yaml`, `.trivyignore.yaml` or
+`docs/internal/release.md`, check it against
+[`references/release-and-image.md`](references/release-and-image.md) as well. Two rules hold for
+every change:
 
-- `build` on `dhi.io/rust:<release>-debian13-dev` cross-compiles the static musl binary with
-  cargo-zigbuild and zig, every download checked by its sha256; `dist` is an empty `scratch` stage
-  replaced by the `dist` build context; `base` on `dhi.io/static:<tag>` carries the posture:
-  `USER 65532:65532`, `EXPOSE 8008`, `HEALTHCHECK` running `gotilert --healthcheck` and the
-  `ENTRYPOINT`; `prebuilt` COPYs the release asset `gotilert-<os>-<arch>` from `dist`, and `runtime`
-  (the default) COPYs the build stage's binary, both on `base` with the same seven OCI labels.
-- Every `dhi.io` base pinned by an explicit tag, deliberately not by digest; the `# syntax=`
-  frontend by tag and index digest. No `RUN`, `SHELL` or `ADD` in a shipped stage (`NO_SHELL`). The
-  runtime relies on the CA bundle `dhi.io/static` ships at `/etc/ssl/certs/ca-certificates.crt`.
-  The build context is filtered by `Dockerfile.dockerignore` beside the Dockerfile.
-- Root, a removed or changed `USER`, a shell or package manager in a shipped stage, a base on
-  `latest` or with no tag, a runtime base without a CA bundle, a `prebuilt` target that builds
-  instead of copying, or a health check that needs a shell is a finding. A change to the posture
-  also owes `scripts/image-test.sh` and `docs/internal/release.md#what-ci-proves`.
-
-### Release and CI
-
-`docs/internal/release.md` is the contract; `.github/workflows/release.yaml` implements it.
-
-- `guard` refuses any ref but `refs/heads/main` (failing, not skipping) and resolves the version,
-  which must be strict `vMAJOR.MINOR.PATCH` and higher than every release, unless it is the tag on
-  `HEAD` that the run recovers. `ci-green` (`require-ci-green`) needs the `ci-result` of
-  `ci.yaml`'s push run on this exact commit. `audit` (`cargo deny check`) runs alongside, and the
-  release job waits for this attempt's `audit` (`require-job-success`) before its first publishing
-  step.
-- `release-mode` decides fresh, recovery or stop from the remote tag, the GHCR image, the release
-  and its assets; only "not found" counts as absent. The binaries are built once
-  (`make rust-release-binaries`); the image is built once from the `prebuilt` target with
-  `dist/` as the `dist` context, so its binary is the release asset byte for byte; both platforms
-  are smoke-tested and scanned (`trivy-gate`) by digest; the tag is pushed; the index is copied
-  with `skopeo copy --all --preserve-digests`, checked to hash to the tested digest, attested and
-  cosign-signed, and only then tagged `:<version>`. A second build, a scan of anything but the
-  published digest, a version tag before attest and sign, or a step that can fail moved after the
-  Git tag push is a finding.
-- `ci.yaml`'s `ci-result` aggregator is the one required check of CI: it needs `changes`,
-  `pre-commit-all`, `conventional-commits`, `rust`, `audit`, `static-binaries` and `image`
-  (`meta/tests/ci_gates.rs`). A new gate joins its `needs` and the `jobs` it passes the action; a
-  gate job left out of them is never required, a finding.
-- **Only `changes` decides a skip, and it fails closed.** Beside the event-based skips
-  (`conventional-commits` and the reviewdog jobs run on pull requests only, which `ci-result`
-  accepts off pull requests or does not need), a job may be skipped only by gh-composite-actions'
-  `ci-changes`, from the merge commit the run checked out and the base's `.github/ci-changes.rules`.
-  A path no rule matches, a diff it cannot establish, or a missing or malformed decision runs
-  everything, and so does a failed `changes` job (`!cancelled()`); its `ci-result` accepts a skip
-  only on an explicit, lowercase `false`. `rust`, `static-binaries` and `image` skip only on a pull
-  request with `code=false` (`image` also waits for `static-binaries` to succeed, and a failed build
-  fails the check). A push or a dispatch skips nothing but the advisory `audit`, which the release's
-  own `audit` job runs. A skip decided anywhere else, a condition that skips on a missing decision,
-  rules that stop covering the `cargo-deny` hook's `files`, or a path under a `none` rule that the
-  build, the tests or the image read, is a finding.
-- Trivy exceptions live only in `.trivyignore.yaml`, each scoped to paths or purls with a
-  `statement` saying why and an `expired_at` date. Trivy itself is never pinned (`toolchain.rs`).
-- Every workflow starts at `permissions: contents: read`; a job asks for more only with a comment
-  saying why. Actions, gh-composite-actions included, are pinned to a full commit SHA with the
-  version in a comment (except the maintainer's own ai-code-review, at `@v1` in `ai-review.yaml`);
-  images the jobs run by digest. Pins written in more than one file (Rust, zig, cargo-zigbuild,
-  `rust-std` digests, ShellCheck) are one value (`meta/tests/toolchain.rs`).
-- **Commit type matches whether it ships.** `svu` derives the release from the commit types since
-  the last tag, and pull requests land as merge commits, so every commit counts, not just the
-  title. A change users should receive in the binary or the image (behavior, a security or
-  dependency fix, a performance gain), typed `chore`, `docs`, `refactor`, `perf` or `build`, never
-  ships on its own: a finding. So is a `feat`/`fix` on a change nobody receives (CI, docs, tests,
-  tooling), which cuts a release with nothing in it; a stray `!` or `BREAKING CHANGE:` footer,
-  which cuts a major; and a subject with a word ending in `feat` or `fix` right before a colon
-  (`prefix:`), which `svu` counts as `fix`. A `revert` of a shipped `feat` or `fix` is itself a
-  `fix` (`AGENTS.md`, "Commit messages").
+- **What CI skips, nothing reads.** A build, a test or an image step that starts to read a path with
+  a `none` rule in `.github/ci-changes.rules` (`docs/`, Markdown, `.agents/`) is a finding: a
+  change to that path would skip the job that reads it.
+- **The commit type matches whether the change ships** (`AGENTS.md`, *Commit messages*). A change
+  users should receive in the binary or the image (behavior, a security or dependency fix, a
+  performance gain) with a type other than `feat` or `fix` never ships on its own: a finding. So is
+  a `feat` or `fix` on a change nobody receives (CI, docs, tests, tooling), which cuts a release
+  with nothing in it; a stray `!` or `BREAKING CHANGE:` footer, which cuts a major; and a subject
+  with a word ending in `feat` or `fix` right before a colon (`prefix:`), which `svu` counts as
+  one. Every commit counts, not just the pull request's title.
 
 ### Meta-tests must not pass on nothing
 
-`meta/tests/` guards claims the code cannot check for itself: the toolchain pins and whole-tree
-hooks (`toolchain.rs`), the Dockerfile's frontend, stages, posture and context (`dockerfiles.rs`),
-no vacuous gate flag (`vacuous_flags.rs`), the CI skips and the release's gate (`ci_gates.rs`), the
-release's split between the build and its publisher (`release.rs`), the workspace lints and the
-rust-common pins and boundary. Run the vacuity pass on every one the diff touches, or whose input it
-changes: break the guarded thing once (move a pin, drop the `USER`, add
-`|| true` to a recipe, drop a job from `ci-result`) and see whether the test still fails. A
-check that passes because its file list is empty, its pattern matches nothing or its rule never ran
-is a false pass: a finding. Every rule needs a negative control on an altered copy of the real file;
-a change that drops one, widens an allowlist or narrows a walk is a finding unless it says why.
+`meta/tests/` guards claims the code cannot check for itself (`AGENTS.md`, *Layout*, says what each
+file holds). Run the vacuity pass on every test the diff touches, or whose input it changes: break
+the guarded thing once (move a pin, drop the `USER`, add `|| true` to a recipe, drop a job from
+`ci-result`) and see whether the test still fails. A check that passes because its file list is
+empty, its pattern matches nothing or its rule never ran is a false pass: a finding. Every rule
+needs a negative control on an altered copy of the real file; a change that drops one, widens an
+allowlist or narrows a walk is a finding unless it says why.
 
 ## Adversarial passes
 

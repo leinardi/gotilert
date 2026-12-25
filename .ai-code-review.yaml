@@ -12,6 +12,19 @@ approve: true
 guidance:
   - .agents/skills/adversarial-review/SKILL.md
   - AGENTS.md
+  - file: .agents/skills/adversarial-review/references/release-and-image.md
+    paths:
+      - .github/**
+      - .mk/**
+      - .pre-commit-config.yaml
+      - .trivyignore.yaml
+      - Makefile
+      - deployments/**
+      - docs/internal/release.md
+      - droast.toml
+      - meta/**
+      - rust-toolchain.toml
+      - scripts/**
 
 instructions:
   - text: |
