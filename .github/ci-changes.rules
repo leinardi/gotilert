@@ -21,7 +21,7 @@ none       *.md
 none       .agents/*
 none       .serena/*
 none       LICENSE
-none       .coderabbit.yaml
+none       .ai-code-review.yaml
 none       .license-headers.conf
 
 code       src/*
