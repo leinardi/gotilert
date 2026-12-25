@@ -6,14 +6,15 @@ allow-expect-in-tests = true
 # Proper names the docs cite (a format, a tool); ".." keeps clippy's default list.
 doc-valid-idents = ["OpenMetrics", "ShellCheck", "Alertmanager", ".."]
 
-# allow-invalid: a path is banned before the crate that defines it becomes a dependency, so the
-# ban is already in place the moment it does.
+# allow-invalid only where a path does not resolve yet: tokio's process feature is off, and the ban is
+# in place the moment something turns it on. Elsewhere clippy warns when a renamed type makes a ban
+# point at nothing.
 disallowed-methods = [
     # No wall-clock read: the gateway reads the time through the injected Clock, so the tests can
     # drive it with tokio's paused clock. tokio::time::Instant::now stays allowed: it follows the
     # paused clock.
-    { path = "jiff::Timestamp::now", reason = "read the time from the injected Clock", allow-invalid = true },
-    { path = "jiff::Zoned::now", reason = "read the time from the injected Clock", allow-invalid = true },
+    { path = "jiff::Timestamp::now", reason = "read the time from the injected Clock" },
+    { path = "jiff::ZonedDateTime::now", reason = "read the time from the injected Clock" },
     { path = "std::time::SystemTime::now", reason = "read the time from the injected Clock" },
     { path = "std::time::Instant::now", reason = "read the time from the injected Clock" },
     # No child process: the gateway spawns nothing; a test that runs a program says why.

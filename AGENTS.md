@@ -25,7 +25,7 @@ make rust-run             # run the gateway with ARGS (default: --config example
 make rust-deny            # cargo-deny: advisories, licences, bans and sources (network required)
 make audit-deps           # cargo-deny advisories only (network required)
 make rust-deny-offline    # cargo-deny: licences, bans and sources, offline (after cargo fetch --locked)
-make check                # pre-commit on all files: the authoritative local gate, the same as CI's pre-commit-all
+make check                # pre-commit on all files: the local gate; CI spreads its hooks over pre-commit-all, rust and audit
 make check-stage          # pre-commit on the staging area only
 make rust-release-dist    # the static musl release binaries and dist/checksums.txt (pinned zig and cargo-zigbuild)
 make image-build-test     # the prebuilt image from dist/, then scripts/image-test.sh on it (needs a dhi.io login)
@@ -44,19 +44,13 @@ cargo test --test gateway
 cargo test -p meta --test dockerfiles
 ```
 
-`make check` lints the Dockerfile with droast (Dockerfile Roast), which pre-commit builds from
-source at its pinned rev. Its required ShellCheck bridge runs the `shellcheck` on PATH, so install
-ShellCheck locally at the release CI's `setup-shellcheck` steps pin; `meta/tests/toolchain.rs`
-keeps that pin equal to the shellcheck-py hook's.
+`make check` needs the `shellcheck` on PATH at the release CI pins, for droast's ShellCheck bridge
+([CONTRIBUTING.md](CONTRIBUTING.md#prerequisites)).
 
-The Makefile pulls shared snippets from `leinardi/make-common@v1` into `.mk/` on first run,
-`rust.mk` (the `rust-*` targets and `verify-rust`), `rust-release.mk` (the static release
-binaries) and `image.mk` (the prebuilt image and its tests) among them; the Makefile sets their
-knobs (`RUST_STAMP_PREFIX`, `RUST_RUN_BIN`, and with `:=` the release's zig, cargo-zigbuild and
-`rust-std` pins and digests, triples, shipped platforms and output directory, which
-`meta/tests/toolchain.rs` checks against their copies). To refresh: `make mk-common-update`.
-Project targets live in the local `.mk/*.mk` files listed in `MK_LOCAL_FILES` (`docker-run.mk`,
-`audit-deps.mk`, `verify.mk`), never as recipes in the Makefile.
+The Makefile pulls shared snippets from `leinardi/make-common@v1` into `.mk/` on first run and sets
+their knobs, the release's tool pins and digests (`RUST_RELEASE_*`) among them; a pin moves together
+with its copies, which `meta/tests/toolchain.rs` compares. Project targets live in the local
+`.mk/*.mk` files listed in `MK_LOCAL_FILES`, never as recipes in the Makefile.
 
 ## Layout
 
@@ -93,10 +87,9 @@ Two workspace members, listed explicitly in the root `Cargo.toml`, both under th
   and boundary.
 - `deployments/docker/` — the Dockerfile (`dhi.io` bases pinned by tag, deliberately not by
   digest: dhi.io rebuilds its tags too often; the `# syntax` frontend by digest; two targets on one
-  `base` stage: `runtime`, the default, whose build stage cross-compiles a static musl binary with
-  cargo-zigbuild, and `prebuilt`, which COPYs the release binary from the `dist` build context),
-  its `Dockerfile.dockerignore` (the context is the repository root), the image test's
-  `config.yaml` and a compose example.
+  `base` stage: `runtime`, the default, which compiles the static binary, and `prebuilt`, which
+  COPYs the release binary from the `dist` build context), its `Dockerfile.dockerignore` (the
+  context is the repository root), the image test's `config.yaml` and a compose example.
 - `.github/workflows/` — `ci.yaml` (`changes`, which decides from `.github/ci-changes.rules` what a
   change can affect; `pre-commit-all`, `rust`, `audit`, `static-binaries`, `image`,
   `conventional-commits` and the `ci-result` aggregator; the reviewdog jobs on pull requests),
@@ -141,8 +134,9 @@ pin and the line in `docs/internal/rust-port.md`, and checks that only rust-comm
 
 ## Invariants
 
-The full list, with what counts as a finding, is in `.agents/skills/adversarial-review/SKILL.md`.
-The ones to keep in mind while writing code:
+The full list, with what counts as a finding, is in `.agents/skills/adversarial-review/SKILL.md`, and
+for the release, CI and the image in its `references/release-and-image.md`. The ones to keep in mind
+while writing code:
 
 - **Every `/message` is authenticated.** A missing or unknown token is rejected before the body is
   read, parsed or forwarded; tokens are secrets and never logged, nor is any configuration value
@@ -159,28 +153,21 @@ The ones to keep in mind while writing code:
   the raw path or by a token.
 - **The configuration fails closed.** Unknown keys, nulls and invalid values are refused at
   startup (exit 1), every problem reported at once by key and source, never by value.
-- **Only `changes` decides a skip, and it fails closed.** Beside the event-based skips
-  (`conventional-commits` and the reviewdog jobs run on pull requests only), a CI job may be skipped
-  only when the changed paths of the checked-out merge commit cannot affect it, as decided by
-  gh-composite-actions' `ci-changes` with the base commit's `.github/ci-changes.rules` (ci.yaml's
-  `changes` job). It fails closed: a path no rule matches, a diff it cannot establish, a change of
-  the rules themselves, or a missing or malformed decision runs everything, and `ci-result` accepts
-  a skip only on an explicit lowercase `false` from `changes`. Pushes to `main` and manual
-  dispatches skip nothing but the advisories (`audit`), which the release's own `audit` job and the
-  weekly scan run. `image` also waits for `static-binaries` to succeed. A path given a `none` rule
-  must be one no build, test or image job reads, and a new top-level file needs a rule.
+- **Only `changes` decides a skip, and it fails closed.** Beside the event-based skips, a CI job may
+  be skipped only when ci.yaml's `changes` job decides from `.github/ci-changes.rules` that the
+  changed paths cannot affect it; whatever it cannot establish runs everything
+  ([Required checks](docs/internal/release.md#required-checks)). `meta/tests/ci_gates.rs` checks the
+  wiring and that every tracked file has a rule, not that the rule is right: a path given a `none`
+  rule must be one no build, test or image job reads.
 - **The clock is injected; nothing is spawned or written.** `clippy.toml` bans the wall-clock
   reads, `Command::new` and file writes; a test that needs one carries an
   `#[expect(clippy::disallowed_methods, reason = "...")]`.
 
 ## Conventions worth knowing
 
-- The version strings come from `GOTILERT_VERSION`, `_COMMIT` and `_DATE` at compile time
-  (`src/version.rs`); unset, they read `dev`, `none` and `unknown`. `make rust-dist` and
-  `make rust-run` set them from git, the release binaries from rust.mk's `GIT_VERSION`,
-  `GIT_COMMIT` and `BUILD_DATE`, and the Dockerfile's build stage from its `VERSION`, `COMMIT`
-  and `DATE` arguments, which also fill the image labels. The binary has no `--version`: it logs
-  them in its startup line and exports them as `gotilert_build_info`.
+- The version strings are compiled in from `GOTILERT_VERSION`, `_COMMIT` and `_DATE`
+  (`src/version.rs`), which the make targets and the Dockerfile set. The binary has no `--version`:
+  it logs them in its startup line and exports them as `gotilert_build_info`.
 - Lints are silenced only with `#[expect(lint, reason = "...")]`: `allow_attributes` is denied,
   the reason is mandatory, and an `#[expect]` that stops firing fails the build. A new
   `# shellcheck disable=` or `# droast ignore=` explains why the fix does not apply here, not
@@ -191,9 +178,9 @@ The ones to keep in mind while writing code:
 ## Licence headers
 
 Every Rust and shell source, Dockerfile, Makefile and repo-local `.mk` snippet carries the MIT
-header, with the year of the file's first commit (`.license-headers.conf`, read by make-common's
-always-run `check-license-headers` hook). The make-common files are exempt: they carry make-common's
-own.
+header, with the year of the file's first commit. The `check-license-headers` hook
+(`.license-headers.conf`) checks the header but takes any year. The make-common files keep
+make-common's own.
 
 ## Validation matrix
 
@@ -248,9 +235,8 @@ All commits MUST be Conventional Commits 1.0.0 **with a scope**:
 `<type>(<scope>)[!]: <description>`, optional blank-line body and footers. Enforced by the
 `conventional-pre-commit` `commit-msg` hook (`--force-scope`) and by the `conventional-commits` CI
 job. Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `build`, `ci`, `chore`, `style`,
-`revert`. Breaking changes use `!` before `:` or a `BREAKING CHANGE:` footer. Release notes are not
-built from these messages: `gh release create --generate-notes` lists the merged pull requests by
-title. Examples: `fix(alertmanager): retry on 503`, `feat(gotify): map the click URL extra`.
+`revert`. Breaking changes use `!` before `:` or a `BREAKING CHANGE:` footer. Examples:
+`fix(alertmanager): retry on 503`, `feat(gotify): map the click URL extra`.
 
 Release versions are derived by `svu` from the commits since the last tag, so a wrong type ships a
 wrong version:
