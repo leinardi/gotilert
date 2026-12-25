@@ -263,7 +263,7 @@ request-controlled value is a cardinality finding.
   cosign-signed, and only then tagged `:<version>`. A second build, a scan of anything but the
   published digest, a version tag before attest and sign, or a step that can fail moved after the
   Git tag push is a finding.
-- `ci.yaml`'s `ci-result` aggregator is the one required check: it needs `changes`,
+- `ci.yaml`'s `ci-result` aggregator is the one required check of CI: it needs `changes`,
   `pre-commit-all`, `conventional-commits`, `rust`, `audit`, `static-binaries` and `image`
   (`meta/tests/ci_gates.rs`). A new gate joins its `needs` and the `jobs` it passes the action; a
   gate job left out of them is never required, a finding.
@@ -283,8 +283,9 @@ request-controlled value is a cardinality finding.
   `statement` saying why and an `expired_at` date. Trivy itself is never pinned (`toolchain.rs`).
 - Every workflow starts at `permissions: contents: read`; a job asks for more only with a comment
   saying why. Actions, gh-composite-actions included, are pinned to a full commit SHA with the
-  version in a comment; images the jobs run by digest. Pins written in more than one file (Rust,
-  zig, cargo-zigbuild, `rust-std` digests, ShellCheck) are one value (`meta/tests/toolchain.rs`).
+  version in a comment (except the maintainer's own ai-code-review, at `@v1` in `ai-review.yaml`);
+  images the jobs run by digest. Pins written in more than one file (Rust, zig, cargo-zigbuild,
+  `rust-std` digests, ShellCheck) are one value (`meta/tests/toolchain.rs`).
 - **Commit type matches whether it ships.** `svu` derives the release from the commit types since
   the last tag, and pull requests land as merge commits, so every commit counts, not just the
   title. A change users should receive in the binary or the image (behavior, a security or

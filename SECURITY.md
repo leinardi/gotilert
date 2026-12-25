@@ -41,8 +41,9 @@ release is still worth reporting here if the weekly scheduled scan has not caugh
 - **Upstream TLS.** `alertmanager.tls_config.insecure_skip_verify` disables certificate verification
   towards Alertmanager. It exists for self-signed homelab setups; with it on, anyone on the path to
   Alertmanager can read and alter the forwarded alerts and the credentials sent with them.
-- **Supply chain.** Every GitHub Action is pinned to a commit SHA, the Dockerfile's frontend to a
-  digest and its `dhi.io` bases to an explicit tag, which Docker republishes with security fixes.
+- **Supply chain.** Every GitHub Action is pinned to a commit SHA (except the maintainer's own pull
+  request reviewer, at its major version tag), the Dockerfile's frontend to a digest and its
+  `dhi.io` bases to an explicit tag, which Docker republishes with security fixes.
   The release builds the image once from its own attested binaries; each release image is scanned
   for `HIGH` and `CRITICAL` vulnerabilities before its version is tagged, and the latest release
   is scanned again every week, together with the Rust dependencies (cargo-deny). The release

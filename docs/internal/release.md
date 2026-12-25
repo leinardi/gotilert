@@ -533,13 +533,13 @@ check for that. The rulesets are managed as code in
 gotilert's module of `stacks/github-repos/repos.tf`, never by hand or with
 `gh api`: a change to them is a pull request there.
 
-The check to require is `ci-result`, set there as `default_branch_required_checks = ["ci-result"]`.
+The check of CI to require is `ci-result`, set there as `default_branch_required_checks = ["ci-result"]`.
 `ci-result` needs every other job of `ci.yaml` (`changes`, `pre-commit-all`, `conventional-commits`,
 `rust`, `audit`, `static-binaries` and `image`) and fails unless each one succeeded, with three
 exceptions (gh-composite-actions' `ci-result`): `conventional-commits` may be skipped off pull
 requests; `rust`, `static-binaries` and `image` on a pull request for which `changes` decided
 exactly `code=false` (every changed path is documentation: `docs/`, Markdown, `.agents/`,
-`.serena/`, `LICENSE`, `.coderabbit.yaml` or `.license-headers.conf`, and none a dependency input);
+`.serena/`, `LICENSE`, `.ai-code-review.yaml` or `.license-headers.conf`, and none a dependency input);
 and `audit` wherever `changes` decided exactly `deps=false`: a push, a dispatch, or a pull request
 that changes no input of `make rust-deny`. A new `ci.yaml` job therefore becomes required by joining
 `ci-result`'s `needs` and the `jobs` it passes the action, not the ruleset, and GitHub counting a
