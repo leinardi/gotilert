@@ -178,7 +178,9 @@ See [`examples/gotilert.yaml`](examples/gotilert.yaml).
 
 Durations are written like `500ms`, `10s`, `5m` or `1h30m`. Severities are `info`, `warning`
 (or `warn`) and `critical` (or `crit`). Label names follow Prometheus's syntax and label values
-are text: quote a value that YAML would read as a number or a boolean.
+are text: quote a value that YAML would read as a number or a boolean. A number is written without a
+leading zero (`010` is octal and `08` is refused), and only `true`, `True` and `TRUE`, and the same
+of `false`, are booleans.
 
 ### Secrets
 

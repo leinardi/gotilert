@@ -28,7 +28,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use config_layer::yaml::{self, Booleans, FileError, MissingFile};
+use config_layer::yaml::{self, FileError, MissingFile};
 use config_layer::{EnvOverlay, EnvVar, Location, Source, Unseparated};
 
 use super::Problem;
@@ -106,7 +106,7 @@ pub fn load_from(
     } else {
         MissingFile::Empty
     };
-    let mut tree = yaml::read_file(path, missing, Booleans::AnyCase).map_err(|error| {
+    let mut tree = yaml::read_file(path, missing).map_err(|error| {
         let path = path.to_owned();
         match error {
             FileError::NotFound { .. } => LoadError::FileNotFound { path },
