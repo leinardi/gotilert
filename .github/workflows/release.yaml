@@ -106,7 +106,7 @@ jobs:
       contents: read
       pull-requests: read # the called workflow checks each merged pull request's author and files
       actions: read # it looks up CI's push run on this commit
-    uses: leinardi/gh-reusable-workflows/.github/workflows/dependabot-release.yaml@2635363c6cdbba761accc2a3d4a756787d1f911d # v1.8.0
+    uses: leinardi/gh-reusable-workflows/.github/workflows/dependabot-release.yaml@4e91d9eec88afd8a3cfea574186010656b820b93 # v1.9.0
     with:
       ecosystems: docker cargo
 
